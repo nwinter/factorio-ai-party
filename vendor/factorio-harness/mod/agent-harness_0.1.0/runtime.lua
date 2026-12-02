@@ -18451,7 +18451,7 @@ M.multiteam=require('multiteam'){state=state,
     for _,l in ipairs(lines) do
       if opened[l[1]] then
         opened[l[1]]=nil
-        l[3]=l[3]..'. new: diplomacy_send {to: TEAM, text: MESSAGE} and diplomacy {with: TEAM} for negotiation; say/tell/board remain private to your own team. pact_propose, pact_accept, pact_decline, pact_withdraw, pact_amend, pact_end and pacts (fh help pact_propose): agreements with a contacted team'
+        l[3]=l[3]..'. new: diplomacy_send {to: TEAM, text: MESSAGE} and diplomacy {with: TEAM} for negotiation; say/tell/board remain private to your own team. pact_propose, pact_accept, pact_decline, pact_withdraw, pact_amend, pact_end and pacts (fh help pact_propose): agreements with a contacted team. Poles never join another team\'s: a wire between two teams\' entities is removed at once'
       end
     end
     for _,l in ipairs(lines) do
@@ -22100,6 +22100,11 @@ function M.tick_body(event)
   do local mt=state().mt; if mt and mt.pacts then pcall(M.timed,'pacts.tick',M.pacts.tick,event.tick) end end
   -- (mt301) edge arrivals each second; milestones, wipes and the deadline each check_s (multiteam.lua)
   if event.tick%60==47 then local mt=state().mt; if mt and mt.teams then pcall(M.timed,'mtgame.tick',M.multiteam.game.tick,event.tick) end end
+  -- (mt309 note-mt309-z12) a removed pole's area the tick after (the game rewires its neighbours), and the pole sweep
+  do local mt=state().mt; if mt and mt.teams then
+    local ok,err=pcall(M.timed,'mtpower.tick',M.multiteam.power.tick,event.tick)
+    if not ok then mt.power=mt.power or {queue={},cuts=0,by={},sweeps=0}; mt.power.errors={count=((mt.power.errors or {}).count or 0)+1,last=tostring(err),tick=game.tick} end
+  end end
   if event.tick%600==41 and M.disclosure then pcall(M.timed,'disclosure.sweep',M.disclosure.sweep,event.tick) end  -- atoms not met yet (disclosure.lua)
   if event.tick%600==23 and M.owed then pcall(M.timed,'owed.tick',M.each_team_holding,'owed',M.owed.tick) end  -- unanswered mentions' reminders
   if M.platbom and M.platbom.watch then pcall(M.platbom.watch) end  -- the platform_bom request lowered as the hub spends (A3)
@@ -22303,6 +22308,11 @@ M.operator={
   end}
 end do local MAX_ALERTS=64
 function M.on_event(event)
+  -- (mt309 note-mt309-z12) cross-team power is blocked: a build's wires to another team go at once (multiteam.lua)
+  do local mt=state().mt; if mt and mt.teams then
+    local ok,err=pcall(M.timed,'mtpower.event',M.multiteam.power.on_event,event)
+    if not ok then mt.power=mt.power or {queue={},cuts=0,by={},sweeps=0}; mt.power.errors={count=((mt.power.errors or {}).count or 0)+1,last=tostring(err),tick=game.tick} end
+  end end
   if M.market then M.market.on_event(event) end
   if M.market and event.name==defines.events.on_entity_died then M.market.on_died(event) end
   -- (mt301) a team's agent killed on respawn by another team (multiteam.lua's wipe)

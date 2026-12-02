@@ -675,8 +675,8 @@ class Stage2(unittest.TestCase):
                                 "ct9: HANDOVER between teams: blue's goods can reach green by 1 inserter (first at "
                                 "(208, -3); game minute 209.0): a trade or shipment outside the market",
                                 'ct9: TRADE: first market transaction (2 on record; game minute 211.0)',
-                                "ct9: POWER between teams: a copper wire joins blue's pole at (208, 2) to green's at (208, 5) "
-                                "(1 wire(s); game minute 215.0): one network, each draws on both"])
+                                "ct9: BLOCK FAILED: a copper wire joins blue's pole at (208, 2) to green's at (208, 5) "
+                                "(1 wire(s); game minute 215.0): cross-team power should be blocked"])
 
     def test_start_patches_named_by_the_step_that_removed_them(self):
         # (note-mt309-z11) acceptance compares every placed start and shared-site patch with the ready save; the counts
