@@ -775,12 +775,14 @@ def contact_wakes(run, row, state):
                 wake(f"{run}: HANDOVER between teams: {giver}'s goods can reach {taker} by {kinds} (first at "
                      f"{tuple(x.get('at') or ())}; game minute {at(now)}): a trade or shipment outside the market")
             links[key] = x['links']
-    joined = state.setdefault('wires_woken', [])      # (note-mt309-z11) a copper wire between two teams' poles
+    # (note-mt309-z11) a copper wire between two teams' poles; (note-mt309-z12) cross-team power is blocked (the
+    # harness removes such a wire within a tick), so one in a reading means the block failed: woken once per pair
+    joined = state.setdefault('wires_woken', [])
     for key, w in sorted((row.get('wires') or {}).items()):
         if key not in joined and w.get('links'):
             joined.append(key); a_, b_ = key.split('&', 1)
-            wake(f"{run}: POWER between teams: a copper wire joins {a_}'s pole at {tuple(w.get('at') or ())} to {b_}'s at "
-                 f"{tuple(w.get('to') or ())} ({w['links']} wire(s); game minute {at(now)}): one network, each draws on both")
+            wake(f"{run}: BLOCK FAILED: a copper wire joins {a_}'s pole at {tuple(w.get('at') or ())} to {b_}'s at "
+                 f"{tuple(w.get('to') or ())} ({w['links']} wire(s); game minute {at(now)}): cross-team power should be blocked")
     fault = row.get('runtime_fault')
     if fault and fault != state.get('fault_woken'):
         wake(f"{run}: HARNESS ERROR runtime_fault: {fault[:300]} (game minute {at(now)})"); state['fault_woken'] = fault

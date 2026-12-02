@@ -491,7 +491,9 @@ return function(api)
       table.sort(contacts)
       local counterparties={};for _,other in ipairs(contacts) do counterparties[#counterparties+1]={team=other,agents=roster(team,other)} end
       return {pacts=list(team),contacts=contacts,counterparties=counterparties,tick=game.tick,end_notice_s=cfg('end_notice_s'),
-        communication='say/tell/board are private to your team. Use diplomacy_send {to: TEAM, text: MESSAGE} to negotiate with a contacted team; diplomacy {with: TEAM} reads that conversation.'}
+        communication='say/tell/board are private to your team. Use diplomacy_send {to: TEAM, text: MESSAGE} to negotiate with a contacted team; diplomacy {with: TEAM} reads that conversation.',
+        -- (mt309 note-mt309-z12) after contact only: pacts is read once a team has a contact
+        power='Poles never join another team\'s: a wire between two teams\' entities is removed at once, pacts included.'}
     end,
   }
   M.reads = {pacts=true,diplomacy=true}

@@ -1128,5 +1128,123 @@ return function(api)
     return G
   end)()
   for k, fn in pairs(M.game.operator) do M.operator[k] = fn end
+  -- (mt309 note-mt309-z12; Nick, Wed Dec 2) Cross-team power is blocked: no copper, red or green wire may join entities
+  -- of two teams, whatever made it, and pacts or friendship change nothing. ct3 (Wed Nov 25): the game wired a pole
+  -- hand-built (build_from_cursor) beside another team's poles into their network, and rewired the neighbours across
+  -- teams when a team mined its own pole. So:
+  --   a build (player, robot, script, revive; ghosts too) loses its wires to other teams in the same tick, and its
+  --     area is read again the next tick;
+  --   a team pole's removal (mined, died, destroyed) queues its area, read the next tick: the game rewires the
+  --     neighbours after the event;
+  --   a sweep reads every team pole, BATCH a tick, at once after a deploy and then every SWEEP_EVERY ticks, for any
+  --     path no event shows. Its list is in storage: the camera client joins the game.
+  -- mt_power reads the counts. Every cut keeps the wire's own origin.
+  M.power = (function()
+    local P = {}
+    local SWEEP_EVERY, BATCH, AREA, MAX_QUEUE = 3600, 64, 40, 256
+    local ev = (type(defines) == 'table' and defines.events) or {}
+    local BUILT, REMOVED = {}, {}
+    for _, n in ipairs{'on_built_entity', 'on_robot_built_entity', 'script_raised_built', 'script_raised_revive'} do
+      if ev[n] then BUILT[ev[n]] = true end
+    end
+    for _, n in ipairs{'on_player_mined_entity', 'on_robot_mined_entity', 'on_entity_died', 'script_raised_destroy'} do
+      if ev[n] then REMOVED[ev[n]] = true end
+    end
+    local function ps()
+      local s = st()
+      s.power = s.power or {queue={}, cuts=0, by={}, sweeps=0}
+      return s.power
+    end
+    local function team(f)
+      local teams = st().teams
+      return teams and f and f.valid and teams[f.name] and f.name or nil
+    end
+    local function queue(e)
+      local q = ps().queue
+      if #q < MAX_QUEUE then q[#q+1] = {surface=e.surface.index, x=e.position.x, y=e.position.y} end
+    end
+    -- Every wire of e to an entity of another team, removed. Returns how many.
+    function P.cut(e, cause)
+      if not (e and e.valid) then return 0 end
+      local mine = team(e.force)
+      if not mine then return 0 end
+      local ok, list = pcall(function() return e.get_wire_connectors(false) end)
+      if not ok or type(list) ~= 'table' then return 0 end
+      local n = 0
+      for _, c in pairs(list) do
+        local gone = {}
+        for _, x in pairs(c.connections or {}) do
+          local o = x.target and x.target.owner
+          local theirs = o and o.valid and team(o.force)
+          if theirs and theirs ~= mine then gone[#gone+1] = {x=x, o=o, theirs=theirs} end
+        end
+        for _, g in ipairs(gone) do
+          if c.disconnect_from(g.x.target, g.x.origin) then
+            n = n + 1
+            local p = ps()
+            p.cuts = p.cuts + 1
+            p.by[cause] = (p.by[cause] or 0) + 1
+            p.last = {tick=game.tick, cause=cause, wire=c.wire_type, from={e.name, mine, e.position.x, e.position.y},
+              to={g.o.name, g.theirs, g.o.position.x, g.o.position.y}}
+          end
+        end
+      end
+      return n
+    end
+    function P.on_event(event)
+      if not st().teams then return end
+      local e = event.entity or event.created_entity
+      if not (e and e.valid) then return end
+      if BUILT[event.name] then
+        P.cut(e, 'build')
+        if (e.type == 'electric-pole' or e.type == 'entity-ghost') and team(e.force) then queue(e) end
+      elseif REMOVED[event.name] and e.type == 'electric-pole' and team(e.force) then
+        queue(e)
+      end
+    end
+    function P.tick(tick)
+      local s = st()
+      if not s.teams then return end
+      local p = ps()
+      if #p.queue > 0 then
+        local q = p.queue
+        p.queue = {}
+        for _, a in ipairs(q) do
+          local surface = game.get_surface(a.surface)
+          for _, e in pairs(surface and surface.find_entities_filtered{type={'electric-pole', 'entity-ghost'}, position={a.x, a.y}, radius=AREA} or {}) do
+            P.cut(e, 'rewire')
+          end
+        end
+      end
+      if not p.sweep and (p.sweeps == 0 or tick % SWEEP_EVERY == 29) then
+        local names, list = {}, {}
+        for n in pairs(s.teams) do if game.forces[n] then names[#names+1] = n end end
+        table.sort(names)
+        for _, surface in pairs(game.surfaces) do
+          for _, e in pairs(surface.find_entities_filtered{type='electric-pole', force=names}) do list[#list+1] = e end
+        end
+        p.sweep = {list=list, i=1, tick=tick}
+      end
+      local w = p.sweep
+      if w then
+        local last = math.min(#w.list, w.i + BATCH - 1)
+        for i = w.i, last do P.cut(w.list[i], 'sweep') end
+        w.i = last + 1
+        if w.i > #w.list then
+          p.sweep = nil
+          p.sweeps = p.sweeps + 1
+          p.last_sweep = {started=w.tick, ended=tick, poles=#w.list}
+        end
+      end
+    end
+    function P.read()
+      local p = ps()
+      return {cuts=p.cuts, by=p.by, last=p.last, sweeps=p.sweeps, last_sweep=p.last_sweep, queued=#p.queue,
+        sweeping=p.sweep and {at=p.sweep.i, of=#p.sweep.list} or nil, errors=p.errors}
+    end
+    return P
+  end)()
+  -- mt_power: what the block has removed (operator only; no agent reply carries it)
+  function M.operator.mt_power(a) return M.power.read() end
   return M
 end
