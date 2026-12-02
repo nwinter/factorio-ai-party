@@ -16745,6 +16745,8 @@ function handlers.train_stop(p,a)
   assert(a.position~=nil,'train_stop needs position {x, y}: a spot beside a straight rail (the stop stands on the right of the way trains run there), and name: the station name')
   local name=a.name or a.station
   assert(type(name)=='string' and #name>=1 and #name<=M.trains.STATION_MAX,'name (the station name) is 1..'..M.trains.STATION_MAX..' characters')
+  -- (mt309 note-mt309-z12) a stop's name shows in the world the stream's camera films (alt mode)
+  assert(not name:find('[%w%._%+%-]+@[%w%-]+%.[%w%.%-]+'),'name (the station name) must not hold an e-mail address')
   assert(a.name==nil or a.station==nil or a.name==a.station,'name and station differ; give one of them')
   assert(a.ghosts==nil or type(a.ghosts)=='boolean','ghosts must be true or false')
   local limit=a.limit~=nil and integer(a.limit,nil,0,1000,'limit (0..1000)') or nil

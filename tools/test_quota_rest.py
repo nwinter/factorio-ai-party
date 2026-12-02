@@ -111,6 +111,14 @@ def limits():
         assert quota_check.at_limit(brief(now, grok_pct=98.0), team, now) == {}
         assert quota_check.at_limit(brief(now, stale=True), team, now) == {}
         assert quota_check.at_limit(brief(now, grok_reset=-60), team, now) == {}
+        # (mt309 note-mt309-z12) a route's own stop: codex held at 50% when POG_QUOTA_LIMITS names it, grok still 99
+        os.environ["POG_QUOTA_LIMITS"] = "codex=50, claude-c=85"
+        try:
+            assert set(quota_check.at_limit(brief(now), team, now)) == {"grok", "astra"}
+            assert quota_check.limit_for("claude-c") == 85.0 and quota_check.limit_for("agy") == quota_check.LIMIT_PCT
+        finally:
+            del os.environ["POG_QUOTA_LIMITS"]
+        assert set(quota_check.at_limit(brief(now), team, now)) == {"grok"}
         json.dump(brief(now), open(bf, "w"))
         r = cli("--at-limit", run, team, "--brief", bf, "--dry-run")
         assert r.returncode == 0 and r.stdout.startswith("quota rest: grok would rest until "), r.stdout

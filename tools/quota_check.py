@@ -129,6 +129,16 @@ def check(brief, team_file, minutes, now=None):
 LIMIT_PCT = float(os.environ.get("POG_QUOTA_LIMIT_PCT", 99))
 
 
+def limit_for(command):
+    """(mt309 note-mt309-z12) A route's own stop: POG_QUOTA_LIMITS="claude-c=85,codex=99" holds a seat on that route at
+    its percent (the rehearsal's Opus seat stops at claude-c 85%, leaving the operator's room); others at LIMIT_PCT."""
+    for part in os.environ.get("POG_QUOTA_LIMITS", "").split(","):
+        route, _, pct = part.strip().partition("=")
+        if route and route == command and pct:
+            return float(pct)
+    return LIMIT_PCT
+
+
 def members(team_file):
     """[(name, kind, route command, model)] of a team file."""
     out = []
@@ -153,7 +163,7 @@ def at_limit(brief, team_file, now=None):
             continue
         for w in p.get("windows", []):
             pct, reset = float(w.get("percent") or 0), float(w.get("resets_at") or 0)
-            if relevant(w["label"], model) and pct >= LIMIT_PCT and reset > now:
+            if relevant(w["label"], model) and pct >= limit_for(command) and reset > now:
                 if name not in out or reset > out[name]["reset"]:
                     out[name] = {"reset": reset, "window": w["label"], "percent": pct, "profile": p.get("id")}
     return out

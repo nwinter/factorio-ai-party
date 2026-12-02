@@ -1,0 +1,5 @@
+# team	name	kind	route	model	effort	label	harness
+# (note-mt309-z12) the three-team rehearsal on the contact map: Opus on claude-c (Nick, Dec 2)
+green	neon	agy	-	gemini-4-neon-medium	-	Gemini 4 Neon	Antigravity
+yellow	astra	codex	codex	gpt-6.2-astra	low	GPT-6.2 Astra	Codex
+blue	opus	claude	claude-c	opus	high	Claude Opus 5.5	Claude Code
