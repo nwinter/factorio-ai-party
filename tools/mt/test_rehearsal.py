@@ -73,6 +73,23 @@ class Planning(unittest.TestCase):
         for names in (['blue','blue','green'],['green','blue'],['green','blue','op']):
             with self.assertRaises(AssertionError):mt_map.layout(3,1300,600,names)
 
+    def test_stream_roster_takes_one_agent_a_team(self):
+        # (mt309 rh1) public_session refused a three-team, one-agent-a-team rehearsal ("missing paired stream roster")
+        import public_session
+        with tempfile.TemporaryDirectory() as d:
+            op=Path(d)
+            (op/'streams.txt').write_text('green 8791\nyellow 8792\nblue 8793\n')
+            (op/'teams.tsv').write_text('# team\tname\ngreen\tneon\tagy\nyellow\tastra\tcodex\nblue\topus\tclaude\n')
+            self.assertEqual(public_session.roster_of(op),{'green':{'neon'},'yellow':{'astra'},'blue':{'opus'}})
+            (op/'teams.tsv').write_text('green\tneon\tagy\n')
+            with self.assertRaises(AssertionError):public_session.roster_of(op)   # a streamed team with nobody
+
+    def test_rehearse_takes_a_full_mode_launch(self):
+        # (mt309 rh1) a full-mode launch writes max_shifts 0; rehearse.py set 1 for shift 1 instead of failing its preflight
+        src=Path(rehearse.__file__).read_text()
+        self.assertIn("first['max_shifts'] in (0,1)",src)
+        self.assertIn("first=read(op/'full-run.json');first['max_shifts']=1",src)
+
     def test_quota_never_treats_unknown_or_other_profile_as_room(self):
         b=dict(generated_at=1000,profiles=[dict(command='codex',windows=[dict(duration_minutes=10080,percent=99)]),
             dict(command='codex-b',observed_at=1000,windows=[dict(duration_minutes=10080,percent=71)])])

@@ -94,7 +94,9 @@ def main():
         wait_for(lambda:(op/'full-run.json').exists(),600)
         os.environ.update(read(op/'full-env.json'))
         record(runtime=command(['git','rev-parse','HEAD'],cwd=ROOT).strip(),shift_minutes=a.shift_minutes)
-        first=read(op/'full-run.json');assert first['minutes']==a.shift_minutes and first['max_shifts']==1
+        first=read(op/'full-run.json')
+        # (mt309 rh1) a test-mode launch writes max_shifts 1; a full-mode launch 0 (no cap): shift 1 is set to end here
+        assert first['minutes']==a.shift_minutes and first['max_shifts'] in (0,1),('launch shape',first['minutes'],first['max_shifts'])
         # (mt309 note-mt309-z12) the roster's own count: r307/r308 ran two agents a team, the three-team rehearsal one
         rows=[l for l in (op/'teams.tsv').read_text().splitlines() if l.strip() and not l.startswith('#')]
         assert len(first['agents'])==len(rows)>0 and all(full_run.live_client(r) for r in first['agents'].values()),(len(rows),list(first['agents']))
@@ -110,7 +112,7 @@ def main():
         assert not market['audit']['faults'],market['audit']
         record(game_preflight=game,market_preflight=market)
         with lock(op/'agents.lock'):
-            first=read(op/'full-run.json')
+            first=read(op/'full-run.json');first['max_shifts']=1
             end=(int(time.time()/60)+a.shift_minutes+1)*60
             for row in first['agents'].values():full_run.set_deadline(row,end)
             write(op/'full-run.json',first)
