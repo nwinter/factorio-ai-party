@@ -36,6 +36,7 @@ return function(api)
     local pl = api.platform(p, a.platform)
     local old = pl.name
     assert(a.name ~= old, 'the platform is named ' .. old .. ' already')
+    assert(type(a.name) ~= 'string' or not a.name:find('[%w%._%+%-]+@[%w%-]+%.[%w%.%-]+'), 'name must not hold an e-mail address')  -- (mt309 note-mt309-z12)
     for _, other in pairs(p.force.platforms) do
       assert(not (other.valid and other ~= pl and other.name == a.name), 'another platform of ours is named ' .. a.name)
     end

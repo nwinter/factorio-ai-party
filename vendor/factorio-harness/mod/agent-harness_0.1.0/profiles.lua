@@ -186,6 +186,8 @@ return function(api)
     if a.display_name~=nil then
       local name=text_arg(a.display_name,'display_name',1,24):match('^%s*(.-)%s*$');display_name=name
       assert(name:find('%S'),'display_name must not be blank')
+      -- (mt309 note-mt309-z12) the nametag is drawn in the world the stream's camera films: no e-mail address in it
+      assert(not name:find('[%w%._%+%-]+@[%w%-]+%.[%w%.%-]+'),'display_name must not hold an e-mail address')
       for other,opr in pairs(all) do
         if other~=p.index and holder(other) and opr.display_name and opr.display_name:lower()==name:lower() then
           error('display_name is already used by a teammate; choose your own name',0)
@@ -323,7 +325,9 @@ return function(api)
     local c = p.character
     if not (c and c.valid) then return end
     local color = pr.rgb or p.chat_color or {r=1, g=1, b=1}
-    local lines = wrap(text)
+    -- (mt309 note-mt309-z12) the bubble is drawn in the world the stream's camera films: an e-mail address in it reads
+    -- [email] (the team's own chat keeps the text; the overlay, captions and voice drop such lines)
+    local lines = wrap((tostring(text):gsub('[%w%._%+%-]+@[%w%-]+%.[%w%.%-]+', '[email]')))
     local base = api.bubble_y and api.bubble_y(p.index) or -2.6
     pr.bubble = {}
     for i, line in ipairs(lines) do

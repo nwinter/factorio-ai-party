@@ -2124,6 +2124,7 @@ return function(api)
     local planet=a.planet or (p.surface.planet and p.surface.planet.name)
     assert(planet,'planet is required off a planet surface')
     assert(a.name==nil or (type(a.name)=='string' and #a.name>=1 and #a.name<=M.NAME_MAX),'name must be 1..'..M.NAME_MAX..' characters')
+    assert(a.name==nil or not a.name:find('[%w%._%+%-]+@[%w%-]+%.[%w%.%-]+'),'name must not hold an e-mail address')  -- (mt309 note-mt309-z12)
     local pl=p.force.create_space_platform{name=a.name,planet=planet,starter_pack=pack}
     assert(pl,'the game refused to create a platform')
     if api.chronicle_created then pcall(api.chronicle_created,pl,p.name) end  -- who made it (chronicle.lua)

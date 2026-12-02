@@ -95,7 +95,9 @@ def main():
         os.environ.update(read(op/'full-env.json'))
         record(runtime=command(['git','rev-parse','HEAD'],cwd=ROOT).strip(),shift_minutes=a.shift_minutes)
         first=read(op/'full-run.json');assert first['minutes']==a.shift_minutes and first['max_shifts']==1
-        assert len(first['agents'])==6 and all(full_run.live_client(r) for r in first['agents'].values())
+        # (mt309 note-mt309-z12) the roster's own count: r307/r308 ran two agents a team, the three-team rehearsal one
+        rows=[l for l in (op/'teams.tsv').read_text().splitlines() if l.strip() and not l.startswith('#')]
+        assert len(first['agents'])==len(rows)>0 and all(full_run.live_client(r) for r in first['agents'].values()),(len(rows),list(first['agents']))
         names='{'+','.join(json.dumps(t) for t in sorted({r['team'] for r in first['agents'].values()}))+'}'
         initial=json.loads(rcon('local out={tick=game.tick,version=script.active_mods.base,teams={}}; '
             'for _,n in ipairs('+names+') do local f=game.forces[n]; out.teams[n]={players=#f.players,connected=#f.connected_players} end; '
