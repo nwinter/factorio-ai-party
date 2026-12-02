@@ -4,8 +4,10 @@
 -- team pole, 64 a tick, at once and then every 3600 ticks. Own-team, enemy and neutral wires stay.
 local function eq(a,b,m) assert(a==b,(m or 'mismatch')..': '..tostring(a)..' ~= '..tostring(b)) end
 defines={events={on_built_entity=1,on_robot_built_entity=2,script_raised_built=3,script_raised_revive=4,on_player_mined_entity=5,
-  on_robot_mined_entity=6,on_entity_died=7,script_raised_destroy=8},wire_type={copper=1,red=2,green=3},controllers={spectator=4}}
+  on_robot_mined_entity=6,on_entity_died=7,script_raised_destroy=8,on_object_destroyed=9},wire_type={copper=1,red=2,green=3},controllers={spectator=4}}
 helpers={table_to_json=function() return '{}' end}
+local regs={}
+script={register_on_object_destroyed=function(e) regs[#regs+1]=e return #regs end}
 local forces={}
 for _,n in ipairs{'green','blue','enemy','neutral','player'} do forces[n]={name=n,valid=true,friend=false} end
 local store={mt={teams={green=true,blue=true},order={'green','blue'}}}
@@ -26,7 +28,8 @@ end
 game={tick=100,forces=forces,surfaces={nauvis=surface},get_surface=function(i) return (i==1 or i=='nauvis') and surface or nil end}
 -- an entity with wire connectors; connect(a,b,wire) joins two connectors both ways, origin 1 (player) as the game's
 local function entity(name,type_,force,x,y,wires)
-  local e={name=name,type=type_,force=forces[force],valid=true,position={x=x,y=y},surface=surface,conn={}}
+  units=(units or 0)+1
+  local e={name=name,type=type_,force=forces[force],valid=true,position={x=x,y=y},surface=surface,conn={},unit_number=units}
   for _,w in ipairs(wires or {'copper'}) do
     local c={wire_type=defines.wire_type[w],connections={},owner=e}
     c.disconnect_from=function(t,origin)
@@ -94,7 +97,21 @@ local a=entity('small-electric-pole','electric-pole','green',2000,0); local b=en
 P.on_event{name=defines.events.on_built_entity,entity=a,tick=1}; P.tick(1)
 eq(wires(a),1,'no teams: left alone'); store.mt.teams=saved
 
--- 6. the operator read
+-- 6. a bot mines a pole (character.mine_entity: no player event): its registration's on_object_destroyed reads the area
+local m2=entity('medium-electric-pole','electric-pole','green',3000,0)
+local k1=entity('small-electric-pole','electric-pole','green',2998,0)
+local k2=entity('small-electric-pole','electric-pole','blue',3002,0)
+P.on_event{name=defines.events.on_built_entity,entity=m2,tick=game.tick}     -- registered at its build
+local reg
+for i,e in ipairs(regs) do if e==m2 then reg=i end end
+assert(reg,'a built team pole is registered for on_object_destroyed')
+m2.valid=false; connect(k1,k2)                                                -- mined by a bot; the game rewires
+local before=P.read().by.rewire or 0
+P.on_event{name=defines.events.on_object_destroyed,registration_number=reg,useful_id=m2.unit_number,tick=game.tick}
+eq(wires(k1),0,'cut at the destroyed event'); eq(P.read().by.rewire,before+1)
+assert(P.read().watched>=1,'the sweep registered the poles it read')
+
+-- 7. the operator read
 local r=M.operator.mt_power{}
 assert(r.cuts==P.read().cuts and r.last and r.last.from[2] and r.last.to[2],'mt_power reads the counts and the last cut')
 print('mt309_power: ok')

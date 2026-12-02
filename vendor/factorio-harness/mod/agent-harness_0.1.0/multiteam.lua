@@ -1134,8 +1134,10 @@ return function(api)
   -- teams when a team mined its own pole. So:
   --   a build (player, robot, script, revive; ghosts too) loses its wires to other teams in the same tick, and its
   --     area is read again the next tick;
-  --   a team pole's removal (mined, died, destroyed) queues its area, read the next tick: the game rewires the
-  --     neighbours after the event;
+  --   a team pole's removal (mined, died, destroyed) has its area read: the game rewires the neighbours after the
+  --     removal. Every team pole is registered with script.register_on_object_destroyed (at its build and in the
+  --     sweep), since the harness's bots mine with character.mine_entity, which raises no player event: its
+  --     on_object_destroyed reads the area at once and again the next tick;
   --   a sweep reads every team pole, BATCH a tick, at once after a deploy and then every SWEEP_EVERY ticks, for any
   --     path no event shows. Its list is in storage: the camera client joins the game.
   -- mt_power reads the counts. Every cut keeps the wire's own origin.
@@ -1159,15 +1161,34 @@ return function(api)
       local teams = st().teams
       return teams and f and f.valid and teams[f.name] and f.name or nil
     end
-    local function queue(e)
+    local function queue_at(surface, x, y)
       local q = ps().queue
-      if #q < MAX_QUEUE then q[#q+1] = {surface=e.surface.index, x=e.position.x, y=e.position.y} end
+      if #q < MAX_QUEUE then q[#q+1] = {surface=surface, x=x, y=y} end
+    end
+    local function queue(e) queue_at(e.surface.index, e.position.x, e.position.y) end
+    local function area(surface, x, y, cause)
+      local s = game.get_surface(surface)
+      for _, e in pairs(s and s.find_entities_filtered{type={'electric-pole', 'entity-ghost'}, position={x, y}, radius=AREA} or {}) do
+        P.cut(e, cause)
+      end
+    end
+    -- a team pole's removal reaches on_object_destroyed whatever removed it (registration kept in storage)
+    local function watch(e)
+      if e.type ~= 'electric-pole' or not e.unit_number or not script or not script.register_on_object_destroyed then return end
+      local p = ps()
+      p.watched = p.watched or {}
+      p.by_reg = p.by_reg or {}
+      if p.watched[e.unit_number] then return end
+      local reg = script.register_on_object_destroyed(e)
+      p.watched[e.unit_number] = reg
+      p.by_reg[reg] = {surface=e.surface.index, x=e.position.x, y=e.position.y, unit=e.unit_number}
     end
     -- Every wire of e to an entity of another team, removed. Returns how many.
     function P.cut(e, cause)
       if not (e and e.valid) then return 0 end
       local mine = team(e.force)
       if not mine then return 0 end
+      watch(e)
       local ok, list = pcall(function() return e.get_wire_connectors(false) end)
       if not ok or type(list) ~= 'table' then return 0 end
       local n = 0
@@ -1193,6 +1214,17 @@ return function(api)
     end
     function P.on_event(event)
       if not st().teams then return end
+      if event.name == ev.on_object_destroyed then
+        local p = ps()
+        local w = p.by_reg and p.by_reg[event.registration_number]
+        if w then
+          p.by_reg[event.registration_number] = nil
+          if p.watched then p.watched[w.unit] = nil end
+          area(w.surface, w.x, w.y, 'rewire')
+          queue_at(w.surface, w.x, w.y)
+        end
+        return
+      end
       local e = event.entity or event.created_entity
       if not (e and e.valid) then return end
       if BUILT[event.name] then
@@ -1209,12 +1241,7 @@ return function(api)
       if #p.queue > 0 then
         local q = p.queue
         p.queue = {}
-        for _, a in ipairs(q) do
-          local surface = game.get_surface(a.surface)
-          for _, e in pairs(surface and surface.find_entities_filtered{type={'electric-pole', 'entity-ghost'}, position={a.x, a.y}, radius=AREA} or {}) do
-            P.cut(e, 'rewire')
-          end
-        end
+        for _, a in ipairs(q) do area(a.surface, a.x, a.y, 'rewire') end
       end
       if not p.sweep and (p.sweeps == 0 or tick % SWEEP_EVERY == 29) then
         local names, list = {}, {}
@@ -1239,7 +1266,9 @@ return function(api)
     end
     function P.read()
       local p = ps()
-      return {cuts=p.cuts, by=p.by, last=p.last, sweeps=p.sweeps, last_sweep=p.last_sweep, queued=#p.queue,
+      local watched = 0
+      for _ in pairs(p.watched or {}) do watched = watched + 1 end
+      return {cuts=p.cuts, by=p.by, last=p.last, sweeps=p.sweeps, last_sweep=p.last_sweep, queued=#p.queue, watched=watched,
         sweeping=p.sweep and {at=p.sweep.i, of=#p.sweep.list} or nil, errors=p.errors}
     end
     return P
