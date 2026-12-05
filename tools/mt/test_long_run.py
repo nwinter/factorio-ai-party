@@ -430,6 +430,10 @@ class FullRunCodexClaude(unittest.TestCase):
         self.assertEqual(D(st('running'),{'days':{'2026-12-07':{}}},at(11)),('watch',))
         self.assertEqual(D(st('running'),{},at(14,1)),('end',))
         self.assertEqual(D(st('running'),{},at(9,40))[0],'idle')         # a paused launch before the window: left alone
+        self.assertEqual(D(st('running'),{'hold_before_window':True},at(9,40)),('hold',))   # (z23) resume_run --hold
+        self.assertEqual(D(st('running'),{'hold_before_window':True},at(11)),('adopt',180))  # opened before the hold ran
+        self.assertEqual(D(st('held-for-window'),{'hold_before_window':True,'paused':True},at(9,50))[0],'idle')
+        self.assertEqual(D(st('held-for-window'),{'hold_before_window':True,'paused':True},at(10)),('start',240))
         self.assertEqual(D(st('running'),{'days':{'2026-12-07':{}}},at(16)),('end',))
         self.assertEqual(D(st('shifts-complete'),{},at(14,1)),('pause',))
         self.assertEqual(D(st('shifts-complete'),{'paused':True},at(9,59))[0],'idle')
@@ -468,6 +472,18 @@ class FullRunCodexClaude(unittest.TestCase):
                 self.assertEqual(calls,[('stop','g1'),('stop','g2'),('pause',True)])
                 self.assertEqual(run_state.read(op/'daily.json')['days']['2026-12-07']['end_why'],'ended at the window')
                 self.assertEqual(daily_run.step('r','10:00-14:00',tz,True,now=at(14,3))[0],'idle')
+                # (note-mt309-z23) a launched session held until its window, then all six start a fresh shift there
+                run_state.write(op/'full-run.json',{'phase':'running','max_shifts':1,'agents':{'g1':{'name':'g1','shift':1,'folder':d},'g2':{'name':'g2','shift':1,'folder':d}}})
+                run_state.write(op/'daily.json',{'hold_before_window':True})
+                calls.clear();self.assertEqual(daily_run.step('r','10:00-14:00',tz,True,now=at(9,45)),('hold',))
+                st=run_state.read(op/'full-run.json');self.assertEqual(st['phase'],'held-for-window')
+                self.assertTrue(all(a['held'] and a['completed'] for a in st['agents'].values()))
+                self.assertEqual(calls,[('stop','g1'),('stop','g2'),('pause',True)])
+                self.assertEqual(daily_run.step('r','10:00-14:00',tz,True,now=at(9,55))[0],'idle')
+                calls.clear();self.assertEqual(daily_run.step('r','10:00-14:00',tz,True,now=at(10)),('start',240))
+                self.assertEqual(calls,[('change',('g1','g2'),240),('watcher',),('pause',False)])
+                st=run_state.read(op/'full-run.json');self.assertEqual(st['phase'],'running')
+                self.assertTrue(all('hold_reason' not in a for a in st['agents'].values()))
 
     def test_server_watchdog_restarts_from_the_newest_save(self):
         import daily_run
@@ -479,7 +495,8 @@ class FullRunCodexClaude(unittest.TestCase):
              patch.object(daily_run,'newest_save',lambda r:['/x/r-auto-03.zip',1000.0]),\
              patch.object(daily_run.subprocess,'run',lambda args,**k:(runs.append(args[1:]),R())[1]),\
              patch.object(daily_run,'alert',lambda op,k,m:alerts.append(k)),patch.object(full_run,'event',lambda *a,**k:None),\
-             patch.object(full_run,'pause_world',lambda p=True:pauses.append(p)),patch.object(daily_run,'restart_notice',lambda op,m:['g1']):
+             patch.object(full_run,'pause_world',lambda p=True:pauses.append(p)),patch.object(daily_run,'restart_notice',lambda op,m:['g1']),\
+             patch.object(daily_run,'stall_check',lambda op,r,dl,day,before_restart=False:runs.append(['stalls',day,before_restart])):
             daily={}
             self.assertEqual(daily_run.server_watch(Path(d),'r',daily,'shifts-complete','2026-12-07',2000.0),('server','down',1))
             self.assertEqual(runs,[])
@@ -489,7 +506,8 @@ class FullRunCodexClaude(unittest.TestCase):
             for i in range(9):daily_run.server_watch(Path(d),'r',daily,'running','2026-12-07',3000.0+i)
             self.assertEqual(runs,[])
             daily_run.server_watch(Path(d),'r',daily,'running','2026-12-07',3100.0)
-            self.assertEqual(runs,[['stop'],['start','imac:/x/r-auto-03.zip']]);self.assertEqual(pauses,[True])
+            # (z23) a running session's stalls are read from the dead server's log before the restart replaces it
+            self.assertEqual(runs,[['stalls','2026-12-07',True],['stop'],['start','imac:/x/r-auto-03.zip']]);self.assertEqual(pauses,[True])
             daily['restarts'].append(dict(day='2026-12-07'))
             status[0]='down';runs.clear()
             for i in range(3):r=daily_run.server_watch(Path(d),'r',daily,'running','2026-12-07',4000.0+i)
@@ -558,6 +576,14 @@ class FullRunCodexClaude(unittest.TestCase):
             self.assertTrue(full_run.inner_dead(neon,crash,1281.0))         # 181 s since last seen
             self.assertFalse(full_run.inner_dead(neon,quota,1300.0))       # a quota wait resets it
             self.assertIsNone(full_run.inner_state({'name':'opus','kind':'claude','folder':d},healthy))  # no wrapper: claude_client decides
+            # (pubt2) the run's pinned agy copy is the agent too; agy-local.py and the loop script are not
+            pinned=[(101,100,'bash /x/neon/.agy-loop.sh'),(103,101,'python3 /x/tools/agy-local.py -p go'),
+                    (104,103,'/Users/owner/.pog-agy/bin/agy-1.5.25 --output-format stream-json -p go')]
+            self.assertEqual(full_run.inner_state(neon,pinned),'present')
+            self.assertEqual(full_run.inner_state(neon,pinned[:2]),'missing')
+            for cmd in ('/x/bin/agy-1.5.25','agy-2.0.1 -p x','/x/agy'):self.assertTrue(full_run.INNER['agy'].search(cmd),cmd)
+            for cmd in ('python3 /x/tools/agy-local.py -p go','bash /x/neon/.agy-loop.sh','/x/agy-team/home'):
+                self.assertFalse(full_run.INNER['agy'].search(cmd),cmd)
             calls=[]
             st={'agents':{'neon':dict(neon,pane='p1',restarts=0,held=False)},'nudge_s':20}
             class P:
@@ -577,9 +603,14 @@ class FullRunCodexClaude(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d,patch.object(team_views,'Reader',R):
             run_state.write(Path(d)/'full-run.json',{'agents':{'g1':{'name':'g1','team':'green'},'b1':{'name':'b1','team':'blue'}}})
             self.assertEqual(sorted(daily_run.restart_notice(Path(d),5.4)),['b1','g1'])
-        self.assertEqual({s[2] for s in sent},{daily_run.RESTART_NOTICE.format(m=5)})
+        self.assertEqual({s[2] for s in sent},{daily_run.RESTART_NOTICE.format(m='5 minutes')})
         self.assertEqual({(s[1],s[3]) for s in sent},{('g1','green'),('b1','blue')})
         self.assertNotIn('green',sent[0][2]);self.assertNotIn('blue',sent[0][2])
+        sent.clear()
+        with tempfile.TemporaryDirectory() as d,patch.object(team_views,'Reader',R):
+            run_state.write(Path(d)/'full-run.json',{'agents':{'g1':{'name':'g1','team':'green'}}})
+            daily_run.restart_notice(Path(d),0.6)
+        self.assertIn('about 1 minute ago',sent[0][2]);self.assertNotIn('minutes',sent[0][2])   # (pubt2) not '1 minutes'
 
     def test_stall_check_records_and_alerts_over_a_second(self):
         import daily_run
@@ -589,6 +620,10 @@ class FullRunCodexClaude(unittest.TestCase):
             self.assertEqual((daily['days']['d1']['save_stall_max'],alerts),(0.43,[]))
             rows[0]=[['pubt1-auto-03.zip',1.2]];daily_run.stall_check(None,'pubt1',daily,'d1')
             self.assertEqual((daily['days']['d1']['save_stall_max'],alerts),(1.2,['save-stall-over-1s']))
+            # (note-mt309-z23) across a server restart: the earlier server's saves stay in the day's record
+            daily={};rows[0]=[['a',0.3],['b',0.5]];daily_run.stall_check(None,'pubt2',daily,'d2',before_restart=True)
+            rows[0]=[['c',0.27]];daily_run.stall_check(None,'pubt2',daily,'d2')
+            self.assertEqual((daily['days']['d2']['save_stall_max'],daily['days']['d2']['save_stall_saves']),(0.5,3))
 
     def test_daily_site_lines_once_while_live(self):
         import daily_run

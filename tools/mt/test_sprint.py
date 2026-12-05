@@ -99,6 +99,16 @@ class Plan(unittest.TestCase):
             with f.open('a') as g:
                 g.write(ev('2026-11-22T02:02:13.000Z', 'task_started') + '\n')
             self.assertFalse(idle('› Ask Codex to do anything', done + 900))           # a new turn began
+            # (pubt2) a partner whose workspace path extends this one (astra2) and whose rollout is newer is not this arm's
+            (folder/'astra2').mkdir()
+            g2 = home/'sessions/2026/rollout-y.jsonl'
+            g2.write_text(json.dumps(dict(type='session_meta', payload=dict(cwd=os.path.abspath(folder/'astra2')))) + '\n'
+                          + ev('2026-11-22T02:03:00.000Z', 'task_started') + '\n')
+            os.utime(g2, (done + 2000, done + 2000))
+            with f.open('a') as g:
+                g.write(ev('2026-11-22T02:04:13.000Z', 'task_complete') + '\n')
+            os.utime(f, (done + 1000, done + 1000))
+            self.assertTrue(idle('› Ask Codex to do anything', done + 900 + 200))       # its own turn ended; astra2's runs
 
     def test_codex_window_limit_ends_a_codex_sprint(self):
         acc = lambda pct: {'codex': {'windows': {'codex:10080:primary': {'percent': pct}}}}

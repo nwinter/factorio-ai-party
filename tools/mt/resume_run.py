@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """(mt309 note-mt309-z18) The resume command after a chonk restart (a crash, a power cut, FileVault's unlock screen):
-  tools/mt/resume_run.py RUN [--window HH:MM-HH:MM] [--execute]
+  tools/mt/resume_run.py RUN [--window HH:MM-HH:MM] [--hold] [--execute]
 --window: the run's daily window, kept in op/daily.json (daily_run.py reads it there).
+--hold: (note-mt309-z23) a session launched before its window has every seat held at daily_run's first step; the window's
+  start then gives all six a fresh shift (kept in op/daily.json as hold_before_window).
 - every helper start-mt.sh recorded (op/helpers.jsonl: argv, cwd, log) that is not running is started again, with the
   run's environment (op/full-env.json) and its log appended;
 - the run's herdr workspace (full-env.json's HERDR_WORKSPACE_ID, where relaunched clients open their tabs) is checked
@@ -101,7 +103,10 @@ def start(run, rows):
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('run'); p.add_argument('--execute', action='store_true'); p.add_argument('--window')
+    p.add_argument('--hold', action='store_true', help='hold every seat of a launched session until its window opens')
     a = p.parse_args()
+    if a.hold and a.execute:
+        d = read(op_dir(a.run)/'daily.json', {}) or {}; d['hold_before_window'] = True; write(op_dir(a.run)/'daily.json', d)
     if a.window:
         assert re.fullmatch(r'\d\d:\d\d-\d\d:\d\d', a.window), 'window: HH:MM-HH:MM'
         if a.execute:
