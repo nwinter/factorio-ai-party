@@ -418,6 +418,27 @@ class FullRunCodexClaude(unittest.TestCase):
             run_state.write(op/'full-env.json',{'POG_ISOLATED':'1'})
             with self.assertRaises(RuntimeError):full_run.start_client(op,dict(a,kind='claude',route='claude-b'),op)
 
+    def test_quiet_watch_beats_alerts_once_and_resumes_when_clients_are_up(self):
+        # (note-mt309-z17) the heartbeat each pass; a quiet pause alerts once; resume only with every unheld client live
+        calls,alerts=[],[]
+        paused={'tick':900,'why':'controller'}
+        state={'agents':{'green':{'team':'green'},'blue':{'team':'blue','held':True}}}
+        def op_call(action,args=None):
+            calls.append((action,args))
+            if action=='mt_heartbeat':return {'paused':paused if calls_paused[0] else None}
+            return {'resumed':True}
+        calls_paused=[False]
+        with tempfile.TemporaryDirectory() as d,patch.object(full_run,'operator_call',op_call),\
+             patch.object(full_run,'alert',lambda op,k,m:alerts.append(k)),patch.object(full_run,'live_client',lambda a:live[0]):
+            live=[False]
+            self.assertIsNone(full_run.quiet_watch(Path(d),state));self.assertEqual(calls,[('mt_heartbeat',None)])
+            calls_paused[0]=True
+            full_run.quiet_watch(Path(d),state);full_run.quiet_watch(Path(d),state)
+            self.assertEqual(alerts,['world-paused-quiet']);self.assertNotIn('mt_quiet',[c[0] for c in calls])
+            live[0]=True
+            self.assertEqual(full_run.quiet_watch(Path(d),state),{'resumed':True})
+            self.assertEqual(calls[-1],('mt_quiet',{'resume':True}));self.assertEqual(alerts,['world-paused-quiet','world-resumed'])
+
     def test_agy_relaunch_keeps_its_team_home(self):
         # (note-mt309-z16) start-mt.sh gives green's agy seat its signed-in home; a supervisor relaunch must too
         with tempfile.TemporaryDirectory() as temp:

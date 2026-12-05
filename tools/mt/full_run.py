@@ -255,6 +255,31 @@ def quota(brief,team_file,now):
         if 0<=now-float(p.get('observed_at') or brief['generated_at'])<=900])
     return quota_check.at_limit(brief,str(team_file),now),quota_check.room(brief,str(team_file),now)
 
+def operator_call(action,args=None):
+    from map_probe import call
+    return call(action,args or {})
+
+
+def quiet_watch(op,state):
+    """(mt309 note-mt309-z17) The heartbeat that keeps the world running (multiteam.lua's quiet watch), and its resume:
+    when the controller (this watch) or every player went quiet for 5 minutes of game time the world paused itself; it
+    resumes here once every seat not held has a live client again (the harness also waits for a player request)."""
+    q=operator_call('mt_heartbeat')
+    p=q.get('paused')
+    if not p:
+        state.pop('quiet_alert',None);return None
+    if state.get('quiet_alert')!=p.get('tick'):
+        state['quiet_alert']=p.get('tick')
+        alert(op,'world-paused-quiet',f"the {p.get('why')} went quiet: the world paused itself at tick {p.get('tick')}")
+    live=[a for a in state['agents'].values() if not a.get('held')]
+    if live and all(live_client(a) for a in live):
+        r=operator_call('mt_quiet',{'resume':True})
+        if r.get('resumed'):
+            alert(op,'world-resumed',f"resumed after the {p.get('why')} pause (tick {p.get('tick')})");state.pop('quiet_alert',None)
+        return r
+    return None
+
+
 def retry_delay(restarts):return min(1800,60*2**min(restarts,5))
 
 def native_idle(a,screen,now):
@@ -420,6 +445,9 @@ def watch(run):
                     state['heartbeat']=time.time();indexes(op,state);write(op/'full-run.json',state)
                 # Outside the mutation lock: reading transcripts never holds up an operator shift.
                 searches(op,state,force=state['phase']=='shifts-complete')
+                if state['phase']=='running':
+                    try:quiet_watch(op,state)
+                    except Exception as e:alert(op,'quiet-watch-error',e)
                 if state['phase']=='shifts-complete':return
             except BlockingIOError:pass # a deliberate operator shift holds the mutation lock
             except Exception as e:alert(op,'watchdog-error',e)
