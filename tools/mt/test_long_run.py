@@ -456,7 +456,8 @@ class FullRunCodexClaude(unittest.TestCase):
                  patch.object(full_run,'indexes',lambda *x:None),patch.object(full_run,'pause_world',lambda p=True:calls.append(('pause',p))),\
                  patch.object(full_run,'stop_client',lambda a:calls.append(('stop',a['name']))),\
                  patch.object(daily_run,'watcher_alive',lambda r:False),patch.object(daily_run,'start_watcher',lambda o,r:calls.append(('watcher',))),\
-                 patch.object(daily_run,'alert',lambda *x:None),patch.object(daily_run,'server_watch',lambda *x:None):
+                 patch.object(daily_run,'alert',lambda *x:None),patch.object(daily_run,'server_watch',lambda *x:None),\
+                 patch.object(daily_run,'cli_versions',lambda:{'claude':'2.1.333'}):
                 self.assertEqual(daily_run.step('r','10:00-14:00',tz,True,now=at(10)),('start',240))
                 st=run_state.read(op/'full-run.json');self.assertEqual((st['phase'],st['max_shifts'],st['session_rule']),('running',2,True))
                 self.assertEqual(calls,[('change',('g1','g2'),240),('watcher',),('pause',False)])
@@ -516,6 +517,14 @@ class FullRunCodexClaude(unittest.TestCase):
                 self.assertIn('kept',resume_run.herdr_workspace(op,True)[1])
             R.stdout=json.dumps({'result':{'workspaces':[{'workspace_id':'w2','label':'x'}]}});run_state.write(op/'full-env.json',{'HERDR_WORKSPACE_ID':'w5'})
             with patch.object(resume_run.subprocess,'run',lambda *a,**k:R()):self.assertFalse(resume_run.herdr_workspace(op,True)[0])
+
+    def test_cli_versions_pinned_at_the_first_session(self):
+        import daily_run
+        alerts=[];v=[{'claude':'1','codex':'2'}]
+        with patch.object(daily_run,'cli_versions',lambda:v[0]),patch.object(daily_run,'alert',lambda op,k,m:alerts.append(m)):
+            daily={};self.assertEqual(daily_run.version_check(None,daily)[1],{});self.assertEqual(daily['pins'],{'claude':'1','codex':'2'})
+            v[0]={'claude':'1.1','codex':'2'};self.assertEqual(daily_run.version_check(None,daily)[1],{'claude':['1','1.1']})
+            self.assertEqual(alerts,['claude: 1 -> 1.1']);self.assertEqual(daily['pins']['claude'],'1')
 
     def test_session_rule_stops_every_seat_and_pauses(self):
         calls=[]

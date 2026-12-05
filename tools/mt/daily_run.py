@@ -114,6 +114,29 @@ def start_watcher(op, run):
     return p.pid
 
 
+CLIS = {'claude': ['/Users/owner/.local/bin/claude', '--version'], 'codex': ['codex', '--version'],
+        'agy': ['/Users/owner/.local/bin/agy', '--version']}
+
+
+def cli_versions():
+    out = {}
+    for k, cmd in CLIS.items():
+        try: out[k] = subprocess.run(cmd, capture_output=True, text=True, timeout=30).stdout.strip().splitlines()[0]
+        except Exception as e: out[k] = f'unreadable: {e}'[:80]
+    return out
+
+
+def version_check(op, daily):
+    """(note-mt309-z18) The CLI versions at the first session are the run's pins; a later session start with another
+    version alerts (the session still starts)."""
+    v = cli_versions()
+    pins = daily.setdefault('pins', v)
+    changed = {k: [pins.get(k), v[k]] for k in v if pins.get(k) != v[k]}
+    if changed:
+        alert(op, 'cli-version-changed', '; '.join(f'{k}: {a} -> {b}' for k, (a, b) in changed.items()))
+    return v, changed
+
+
 def decide(state, daily, now, window, tz, hits, rooms):
     """One step's action, from the clock and the state alone: ('start', minutes) | ('watch',) | ('end',) | ('pause',)
     | ('wait', why) | ('idle', why)."""
@@ -164,7 +187,8 @@ def step(run, window, tz, execute, now=None):
             full_run.indexes(op, state); write(op/'full-run.json', state)
         if not watcher_alive(run): start_watcher(op, run)
         full_run.pause_world(False)
-        daily.setdefault('days', {})[day] = dict(start=now, minutes=action[1])
+        versions, changed = version_check(op, daily)
+        daily.setdefault('days', {})[day] = dict(start=now, minutes=action[1], versions=versions, changed=changed or None)
         daily['paused'] = False
         full_run.event(op, 'session-started', day=day, minutes=action[1])
     elif action[0] == 'watch':
