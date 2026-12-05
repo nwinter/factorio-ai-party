@@ -86,7 +86,7 @@ def stall_check(op, run, daily, day):
 
 
 RESTART_NOTICE = ('Note from the run: the game server restarted after a fault, and the world went back to a save from about '
-                  '{m} minutes ago. What you did or wrote down in those last {m} minutes did not happen in the world as it is now; '
+                  '{m} ago. What you did or wrote down in those last {m} did not happen in the world as it is now; '
                   'check the current state before you continue.')
 
 
@@ -96,7 +96,7 @@ def restart_notice(op, minutes):
     from team_views import Reader
     state = read(op/'full-run.json', {}) or {}
     reader, told = Reader(), []
-    text = RESTART_NOTICE.format(m=max(1, round(minutes)))
+    n = max(1, round(minutes)); text = RESTART_NOTICE.format(m='1 minute' if n == 1 else f'{n} minutes')
     for a in state.get('agents', {}).values():
         try:
             reader.op('tell', {'to': a['name'], 'text': text}, team=a['team']); told.append(a['name'])

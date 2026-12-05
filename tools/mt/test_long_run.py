@@ -585,9 +585,14 @@ class FullRunCodexClaude(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d,patch.object(team_views,'Reader',R):
             run_state.write(Path(d)/'full-run.json',{'agents':{'g1':{'name':'g1','team':'green'},'b1':{'name':'b1','team':'blue'}}})
             self.assertEqual(sorted(daily_run.restart_notice(Path(d),5.4)),['b1','g1'])
-        self.assertEqual({s[2] for s in sent},{daily_run.RESTART_NOTICE.format(m=5)})
+        self.assertEqual({s[2] for s in sent},{daily_run.RESTART_NOTICE.format(m='5 minutes')})
         self.assertEqual({(s[1],s[3]) for s in sent},{('g1','green'),('b1','blue')})
         self.assertNotIn('green',sent[0][2]);self.assertNotIn('blue',sent[0][2])
+        sent.clear()
+        with tempfile.TemporaryDirectory() as d,patch.object(team_views,'Reader',R):
+            run_state.write(Path(d)/'full-run.json',{'agents':{'g1':{'name':'g1','team':'green'}}})
+            daily_run.restart_notice(Path(d),0.6)
+        self.assertIn('about 1 minute ago',sent[0][2]);self.assertNotIn('minutes',sent[0][2])   # (pubt2) not '1 minutes'
 
     def test_stall_check_records_and_alerts_over_a_second(self):
         import daily_run
