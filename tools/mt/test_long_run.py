@@ -537,6 +537,36 @@ class FullRunCodexClaude(unittest.TestCase):
               "1778.306 Info AppManagerStates.cpp:2131: Saving finished\n")
         self.assertEqual(autosave.stalls(game,'pubt1'),[['pubt1-auto-02.zip',0.168]])
 
+    def test_liveness_sees_a_dead_agent_behind_a_live_wrapper(self):
+        # (pubt1) both Neon seats exited at launch while agy's loop (the wrapper's child) retried every 30 s
+        with tempfile.TemporaryDirectory() as d:
+            for name in ('neon','astra'):
+                (Path(d)/name).mkdir(); run_state.write(Path(d)/name/'.client-state.json',{'phase':'running','pid':100 if name=='neon' else 200})
+            neon={'name':'neon','kind':'agy','folder':d,'started':1000.0}; astra={'name':'astra','kind':'codex','folder':d,'started':1000.0}
+            healthy=[(101,100,'bash /x/neon/.agy-loop.sh'),(102,101,'bash /x/neon/.agy-loop.sh'),(103,102,'python3 /x/tools/agy-local.py -p go'),
+                     (104,103,'/Users/owner/.local/bin/agy --output-format stream-json -p go'),
+                     (201,200,'/opt/homebrew/bin/codex -C /x/astra'),(202,201,'/opt/homebrew/Caskroom/codex/0.172.0/bin/codex-code-mode-host')]
+            crash=[(101,100,'bash /x/neon/.agy-loop.sh'),(105,101,'sleep 30'),(200,1,'python3 agent-watch-run.py'),(206,200,'bash /x/astra/.codex-watch.sh')]
+            quota=[(101,100,'bash /x/neon/.agy-loop.sh'),(106,101,'sleep 3600')]
+            self.assertEqual(full_run.inner_state(neon,healthy),'present');self.assertEqual(full_run.inner_state(astra,healthy),'present')
+            self.assertEqual(full_run.inner_state(neon,crash),'missing');self.assertEqual(full_run.inner_state(astra,crash),'missing')
+            self.assertEqual(full_run.inner_state(neon,quota),'waiting')
+            self.assertFalse(full_run.inner_dead(neon,healthy,1100.0))
+            self.assertFalse(full_run.inner_dead(neon,crash,1200.0))        # 100 s missing: within the grace
+            self.assertTrue(full_run.inner_dead(neon,crash,1281.0))         # 181 s since last seen
+            self.assertFalse(full_run.inner_dead(neon,quota,1300.0))       # a quota wait resets it
+            self.assertIsNone(full_run.inner_state({'name':'opus','kind':'claude','folder':d},healthy))  # no wrapper: claude_client decides
+            calls=[]
+            st={'agents':{'neon':dict(neon,pane='p1',restarts=0,held=False)},'nudge_s':20}
+            class P:
+                def read(s,p):return ''
+                def status(s,p):return 'working'
+            with patch.object(full_run,'live_client',lambda a:True),patch.object(full_run,'change',lambda op,s,n,reason=None,**k:calls.append((n,reason))),\
+                 patch.object(full_run,'alert',lambda *x:None):
+                st['agents']['neon']['inner_seen']=1000.0
+                full_run.watch_agent(Path(d),st,st['agents']['neon'],1300.0,P(),{},{},crash)
+            self.assertEqual(calls,[(['neon'],'restart')])
+
     def test_session_rule_stops_every_seat_and_pauses(self):
         calls=[]
         state={'phase':'running','agents':{'g1':{'name':'g1'},'g2':{'name':'g2'}}}

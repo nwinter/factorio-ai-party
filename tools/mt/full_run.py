@@ -118,6 +118,59 @@ def live_client(a):
         return 'agent-watch-run.py' in args and str(folder) in shlex.split(args)
     except (KeyError,subprocess.SubprocessError):return False
 
+# (pubt1, operator 00:20) A live wrapper is not a live agent: agy's loop retries a failed agent every 30 s forever
+# (both Neon seats exited at launch and read live for 45 min). The agent's own process among the wrapper's descendants:
+INNER = {'agy': re.compile(r'(^|/)agy(\s|$)'), 'codex': re.compile(r'(^|/)codex(-[\w-]+)?(\s|$)'),
+         'claude': re.compile(r'(^|/)claude(\s|$)')}
+INNER_GRACE_S = 180      # missing this long: dead (a healthy agy's gap between runs is under 60 s)
+INNER_WAIT_S = 60        # a sleep this long or longer in the loop is a quota wait, not a retry after a failure
+
+
+def process_table():
+    out = command(['ps', '-axo', 'pid=,ppid=,command='], timeout=10)
+    rows = []
+    for line in out.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+            rows.append((int(parts[0]), int(parts[1]), parts[2] if len(parts) > 2 else ''))
+    return rows
+
+
+def inner_state(a, procs):
+    """'present' (the agent's process runs under the wrapper), 'waiting' (the loop sleeps INNER_WAIT_S or more: a quota
+    wait), 'missing', or None (no wrapper, or a kind without a pattern)."""
+    pattern = INNER.get(a.get('kind'))
+    row = read(Path(a['folder'])/a['name']/'.client-state.json', {})
+    if not pattern or row.get('phase') != 'running' or not row.get('pid'):
+        return None
+    kids, seen, todo = {}, set(), [int(row['pid'])]
+    for pid, ppid, cmd in procs:
+        kids.setdefault(ppid, []).append((pid, cmd))
+    found_wait = False
+    while todo:
+        pid = todo.pop()
+        for child, cmd in kids.get(pid, []):
+            if child in seen:
+                continue
+            seen.add(child); todo.append(child)
+            words = cmd.split()
+            if words and pattern.search(' '.join(words[:1])):
+                return 'present'
+            if words and words[0].rsplit('/', 1)[-1] == 'sleep' and len(words) > 1:
+                try: found_wait = found_wait or float(words[1]) >= INNER_WAIT_S
+                except ValueError: pass
+    return 'waiting' if found_wait else 'missing'
+
+
+def inner_dead(a, procs, now):
+    """True once the agent has been missing behind a live wrapper for INNER_GRACE_S."""
+    st = inner_state(a, procs)
+    if st in (None, 'present', 'waiting'):
+        a['inner_seen'] = now
+        return False
+    return now - a.get('inner_seen', a.get('started', now)) >= INNER_GRACE_S
+
+
 def stop_client(a):
     folder=Path(a['folder'])/a['name'];row=read(folder/'.client-state.json',{})
     if a.get('kind')=='claude' and not row:
@@ -364,7 +417,7 @@ def due_agents(state,now,rooms):
     return [n for n,a in state['agents'].items() if now>=a['deadline'] and not a.get('completed')
             and (not a.get('held') or (state['max_shifts'] and a['shift']>=state['max_shifts']))]
 
-def watch_agent(op,state,a,now,panes,hits,rooms):
+def watch_agent(op,state,a,now,panes,hits,rooms,procs=None):
     folder=Path(a['folder'])/a['name'];rest=read(folder/'resting.json',{})
     hit=hits.get(a['name'])
     if hit and (not rest or hit['reset']>rest.get('until',0)):
@@ -392,6 +445,11 @@ def watch_agent(op,state,a,now,panes,hits,rooms):
     stopped=pane_resume.provider_stop(a['kind'],screen)
     status=panes.status(a['pane']) if a.get('pane') else None
     if stopped and status=='working':stopped=None
+    if alive and not stopped:
+        try:
+            if inner_dead(a,procs if procs is not None else process_table(),now):
+                alive=False;stopped='the agent process is gone behind its live wrapper';a.pop('inner_seen',None)
+        except (subprocess.SubprocessError,OSError):pass
     if not alive or stopped:
         a['restarts']+=1
         if a['restarts']>4:
@@ -468,8 +526,10 @@ def watch(run):
                         if all(a.get('completed') for a in state['agents'].values()):
                             state['phase']='shifts-complete';event(op,'shifts-complete')
                     if state['phase']=='running':
+                        try:procs=process_table()
+                        except (subprocess.SubprocessError,OSError):procs=None
                         for a in state['agents'].values():
-                            if now<a['deadline']:watch_agent(op,state,a,now,panes,hits,rooms)
+                            if now<a['deadline']:watch_agent(op,state,a,now,panes,hits,rooms,procs)
                         if os.environ.get('POG_IDLE_NUDGE','1')=='1':nudge(op,state,now)
                         # inside the lock and before the write: the pause's alert mark is kept in full-run.json
                         try:quiet_watch(op,state);state.pop('quiet_error',None)
