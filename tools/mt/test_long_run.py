@@ -426,7 +426,8 @@ class FullRunCodexClaude(unittest.TestCase):
         st=lambda phase:{'phase':phase,'agents':{'g1':{},'g2':{}}}
         room={'g1':'ok','g2':'ok'}
         D=lambda s,d,now,hits={},rooms=room:daily_run.decide(s,d,now,'10:00-14:00',tz,hits,rooms)
-        self.assertEqual(D(st('running'),{},at(11)),('watch',))
+        self.assertEqual(D(st('running'),{},at(11)),('adopt',180))
+        self.assertEqual(D(st('running'),{'days':{'2026-12-07':{}}},at(11)),('watch',))
         self.assertEqual(D(st('running'),{},at(14,1)),('end',))
         self.assertEqual(D(st('shifts-complete'),{},at(14,1)),('pause',))
         self.assertEqual(D(st('shifts-complete'),{'paused':True},at(9,59))[0],'idle')
@@ -525,6 +526,13 @@ class FullRunCodexClaude(unittest.TestCase):
             daily={};self.assertEqual(daily_run.version_check(None,daily)[1],{});self.assertEqual(daily['pins'],{'claude':'1','codex':'2'})
             v[0]={'claude':'1.1','codex':'2'};self.assertEqual(daily_run.version_check(None,daily)[1],{'claude':['1','1.1']})
             self.assertEqual(alerts,['claude: 1 -> 1.1']);self.assertEqual(daily['pins']['claude'],'1')
+
+    def test_save_stalls_from_the_server_log(self):
+        log=("   4.496 Info MainLoop.cpp:447: Saving map as /x/saves/mt.zip\n   4.525 Info MainLoop.cpp:458: Saving progress: 0.02%\n"
+             "   4.553 Info MainLoop.cpp:458: Saving progress: 100.000000%\n 300.100 Info MainLoop.cpp:447: Saving map as /x/data/saves/pubt1-auto-01.zip\n"
+             " 300.900 Info MainLoop.cpp:458: Saving progress: 50%\n 301.350 Info MainLoop.cpp:458: Saving progress: 100.000000%\n")
+        self.assertEqual(autosave.stalls(log),[['mt.zip',0.057],['pubt1-auto-01.zip',1.25]])
+        self.assertEqual(autosave.stalls(log,'pubt1'),[['pubt1-auto-01.zip',1.25]])
 
     def test_session_rule_stops_every_seat_and_pauses(self):
         calls=[]

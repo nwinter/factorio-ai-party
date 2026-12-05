@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shlex
 import signal
@@ -109,14 +110,38 @@ def verified(run, filename):
     if sha(dest/filename)!=row['sha256']: raise RuntimeError('archive hash mismatch')
     return dest/filename,row
 
+SAVING = re.compile(r'^\s*([0-9.]+) Info MainLoop\.cpp:\d+: Saving map as (\S+)')
+PROGRESS = re.compile(r'^\s*([0-9.]+) Info MainLoop\.cpp:\d+: Saving progress: ([0-9.]+)%')
+
+
+def stalls(text, run=None):
+    """(mt309 note-mt309-z21) Each save the server log shows: [file, seconds from 'Saving map as' to 100%] (the
+    macOS server saves on its main loop, so the world stops for that long). run: only that run's rotating saves."""
+    out, cur = [], None
+    for line in text.splitlines():
+        m = SAVING.match(line)
+        if m:
+            cur = [m[2].rsplit('/', 1)[-1], float(m[1])]; continue
+        m = PROGRESS.match(line)
+        if m and cur and float(m[2]) >= 100:
+            if run is None or cur[0].startswith(run + '-auto-'):
+                out.append([cur[0], round(float(m[1]) - cur[1], 3)])
+            cur = None
+    return out
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action',choices=['arm','once','watch','verify']);p.add_argument('run')
+    p.add_argument('action',choices=['arm','once','watch','verify','stalls']);p.add_argument('run')
     p.add_argument('--minutes',type=int,default=15);p.add_argument('--slots',type=int,default=12)
     p.add_argument('--keep',type=int,default=12);p.add_argument('--file')
     a=p.parse_args();assert a.keep>=1;op=op_dir(a.run);op.mkdir(parents=True,exist_ok=True)
     if a.action=='arm': print(json.dumps(arm(a.run,a.minutes,a.slots)));return
     if a.action=='verify': print(verified(a.run,a.file)[0]);return
+    if a.action=='stalls':
+        text=command(['ssh','-o','BatchMode=yes',os.environ.get('IMAC_HOST','imac.local'),
+                      'cat '+shlex.quote(os.environ.get('MT_DIR','/Users/owner/pog-mt21')+'/server.out')],timeout=60)
+        rows=stalls(text,a.run);print(json.dumps(dict(saves=rows,max_s=max((r[1] for r in rows),default=None))));return
     if a.action=='once': print(json.dumps(copy_new(a.run,a.keep)));return
     import threading
     stop=threading.Event()

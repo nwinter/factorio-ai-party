@@ -2,10 +2,13 @@
 """(mt309 note-mt309-z20) The public run's daily window: one session a day (10:00-14:00 PST by default) for every seat at
 once, on top of full_run.py.
   tools/mt/daily_run.py RUN [--window 10:00-14:00] [--tz America/Los_Angeles] [--execute] [--once]
+The window is --window, else op/daily.json's "window" (resume_run.py --window sets it), else 10:00-14:00.
 Each step reads the clock and op/full-run.json, so starting it again (after a chonk restart) is the resume command:
 - in the window, with no session yet today and every seat with fresh quota room, it starts the next shift for every
   seat (ending at the window's end), sets the session rule (one seat at its stop stops every seat), makes sure the
   watch runs, and resumes the world;
+- a running session it did not start (launch.py's, started paused) is taken over once in the window: the session rule
+  set, every seat's deadline at the window's end, the shift count capped there, and the world resumed;
 - in the window with the session running, it makes sure the watch runs (the watch restarts clients that are gone);
 - once the session has ended (the window's end, or a seat's stop) or outside the window, the world stays paused.
 The server watchdog runs at every step: a server that is down for SERVER_DOWN_STEPS steps, or up with RCON silent for
@@ -145,7 +148,10 @@ def decide(state, daily, now, window, tz, hits, rooms):
     if phase == 'stopped':
         return ('idle', 'the operator stopped the run')
     if phase == 'running':
-        return ('watch',) if ws <= now < we else ('end',)
+        if not (ws <= now < we):
+            return ('end',)
+        # a session launch.py started (paused) and daily_run has not recorded: taken over once
+        return ('adopt', int((we - now) / 60)) if day not in daily.get('days', {}) else ('watch',)
     if not daily.get('paused'):
         return ('pause',)
     if not (ws <= now < we):
@@ -191,6 +197,20 @@ def step(run, window, tz, execute, now=None):
         daily.setdefault('days', {})[day] = dict(start=now, minutes=action[1], versions=versions, changed=changed or None)
         daily['paused'] = False
         full_run.event(op, 'session-started', day=day, minutes=action[1])
+    elif action[0] == 'adopt':
+        with lock(op/'agents.lock'):
+            state = read(op/'full-run.json')
+            state['session_rule'] = True
+            state['max_shifts'] = max(a['shift'] for a in state['agents'].values())
+            end = window_of(now, window, tz)[2]
+            for a in state['agents'].values(): full_run.set_deadline(a, end)
+            write(op/'full-run.json', state)
+        if not watcher_alive(run): start_watcher(op, run)
+        full_run.pause_world(False)
+        versions, changed = version_check(op, daily)
+        daily.setdefault('days', {})[day] = dict(start=now, minutes=action[1], adopted=True, versions=versions, changed=changed or None)
+        daily['paused'] = False
+        full_run.event(op, 'session-adopted', day=day, minutes=action[1])
     elif action[0] == 'watch':
         if not watcher_alive(run):
             start_watcher(op, run); alert(op, 'daily-watch-restarted', f'{run}: the watch was not running in the window')
@@ -219,9 +239,11 @@ def step(run, window, tz, execute, now=None):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    p.add_argument('run'); p.add_argument('--window', default='10:00-14:00'); p.add_argument('--tz', default='America/Los_Angeles')
+    p.add_argument('run'); p.add_argument('--window'); p.add_argument('--tz', default='America/Los_Angeles')
     p.add_argument('--execute', action='store_true'); p.add_argument('--once', action='store_true')
     a = p.parse_args(); tz = ZoneInfo(a.tz)
+    a.window = a.window or (read(op_dir(a.run)/'daily.json', {}) or {}).get('window') or '10:00-14:00'
+    window_of(time.time(), a.window, tz)
     if not a.execute or a.once:
         print(json.dumps(step(a.run, a.window, tz, a.execute))); return
     while True:

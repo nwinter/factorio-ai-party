@@ -260,7 +260,8 @@ print('full-run map preflight: every selected force has a LuaPlayer for charting
 PY
 fi
 if [ "${MT_EXPECT_VERSION:-}" = 2.1.24 ] && [ "${POG_AUTOSAVE:-1}" = 1 ]; then
-  python3 tools/mt/autosave.py arm "$run" | while read -r line; do log "autosave: $line"; done
+  # (note-mt309-z21) POG_AUTOSAVE_MINUTES: game minutes between rotating saves (15 by default; the public run 5)
+  python3 tools/mt/autosave.py arm "$run" --minutes "${POG_AUTOSAVE_MINUTES:-15}" | while read -r line; do log "autosave: $line"; done
   helper "$op/autosave.log" python3 tools/mt/autosave.py watch "$run"
   echo $! >> "$op/helpers.pid"
 fi

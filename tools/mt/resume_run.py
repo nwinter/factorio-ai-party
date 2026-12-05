@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """(mt309 note-mt309-z18) The resume command after a chonk restart (a crash, a power cut, FileVault's unlock screen):
-  tools/mt/resume_run.py RUN [--execute]
+  tools/mt/resume_run.py RUN [--window HH:MM-HH:MM] [--execute]
+--window: the run's daily window, kept in op/daily.json (daily_run.py reads it there).
 - every helper start-mt.sh recorded (op/helpers.jsonl: argv, cwd, log) that is not running is started again, with the
   run's environment (op/full-env.json) and its log appended;
 - the run's herdr workspace (full-env.json's HERDR_WORKSPACE_ID, where relaunched clients open their tabs) is checked
@@ -13,6 +14,7 @@ Without --execute it lists what it would start. Nothing already running is touch
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -98,8 +100,12 @@ def start(run, rows):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    p.add_argument('run'); p.add_argument('--execute', action='store_true')
+    p.add_argument('run'); p.add_argument('--execute', action='store_true'); p.add_argument('--window')
     a = p.parse_args()
+    if a.window:
+        assert re.fullmatch(r'\d\d:\d\d-\d\d:\d\d', a.window), 'window: HH:MM-HH:MM'
+        if a.execute:
+            d = read(op_dir(a.run)/'daily.json', {}) or {}; d['window'] = a.window; write(op_dir(a.run)/'daily.json', d)
     ok, note = herdr_workspace(op_dir(a.run), a.execute)
     rows = plan(a.run)
     out = dict(run=a.run, herdr=note, start=[' '.join(r['argv']) for r in rows])
