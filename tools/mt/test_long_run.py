@@ -596,7 +596,9 @@ class FullRunCodexClaude(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d,patch.object(full_run,'say',lambda op,key,text:said.append((key,text))):
             op=Path(d);daily={}
             self.assertFalse(daily_run.announce_day(op,daily,'d1','10:00-14:00','start'))   # session not live: nothing
-            run_state.write(op/'public-session.json',{'phase':'live'})
+            run_state.write(op/'public-session.json',{'phase':'live','privacy':'unlisted'})
+            self.assertFalse(daily_run.announce_day(op,daily,'d1','10:00-14:00','start'))  # an unlisted test posts nothing
+            run_state.write(op/'public-session.json',{'phase':'live','privacy':'public'})
             self.assertTrue(daily_run.announce_day(op,daily,'d1','10:00-14:00','start'))
             self.assertFalse(daily_run.announce_day(op,daily,'d1','10:00-14:00','start'))  # once a day
             daily_run.announce_day(op,daily,'d1','10:00-14:00','quota',1797184800.0)
