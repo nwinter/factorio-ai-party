@@ -396,7 +396,9 @@ def codex_idle(a,screen,now,home=None):
             # start: the clients run before init), so EARLY_S before a['started'] counts too
             if path.stat().st_mtime<a['started']-EARLY_S:continue
             with path.open('rb') as f:
-                if ws in f.read(16384):mine.append(path)
+                # (pubt2) the path with its closing quote: .../astra is a prefix of .../astra2, so a bare match judged
+                # astra by astra2's newer rollout and prompted it only when astra2 was idle too
+                if ws+b'"' in f.read(16384):mine.append(path)
         if not mine:return False
         path=max(mine,key=lambda p:p.stat().st_mtime)
         with path.open('rb') as f:
