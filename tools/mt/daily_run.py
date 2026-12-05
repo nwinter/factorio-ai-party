@@ -2,6 +2,7 @@
 """(mt309 note-mt309-z20) The public run's daily window: one session a day (10:00-14:00 PST by default) for every seat at
 once, on top of full_run.py.
   tools/mt/daily_run.py RUN [--window 10:00-14:00] [--tz America/Los_Angeles] [--execute] [--once]
+The window is --window, else op/daily.json's "window" (resume_run.py --window sets it), else 10:00-14:00.
 Each step reads the clock and op/full-run.json, so starting it again (after a chonk restart) is the resume command:
 - in the window, with no session yet today and every seat with fresh quota room, it starts the next shift for every
   seat (ending at the window's end), sets the session rule (one seat at its stop stops every seat), makes sure the
@@ -238,9 +239,11 @@ def step(run, window, tz, execute, now=None):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    p.add_argument('run'); p.add_argument('--window', default='10:00-14:00'); p.add_argument('--tz', default='America/Los_Angeles')
+    p.add_argument('run'); p.add_argument('--window'); p.add_argument('--tz', default='America/Los_Angeles')
     p.add_argument('--execute', action='store_true'); p.add_argument('--once', action='store_true')
     a = p.parse_args(); tz = ZoneInfo(a.tz)
+    a.window = a.window or (read(op_dir(a.run)/'daily.json', {}) or {}).get('window') or '10:00-14:00'
+    window_of(time.time(), a.window, tz)
     if not a.execute or a.once:
         print(json.dumps(step(a.run, a.window, tz, a.execute))); return
     while True:
