@@ -96,6 +96,24 @@ class Planning(unittest.TestCase):
         rows=disk_check.df_lines(out)
         self.assertEqual(sorted(rows),['/System/Volumes/Data','/Volumes/BOOT CAMP']);self.assertEqual(rows['/System/Volumes/Data']['free_gb'],798.2)
 
+    def test_natural_build_factors_acceptance_and_lua(self):
+        # (note-mt309-z20) the build's factors go to the middle start; acceptance catches a cut patch or a missed target
+        import shutil,subprocess
+        ore=lambda a,t=100:dict(near=50,tiles150=t,amount150=a)
+        st=lambda iron,cop=100000,t=100:{'iron-ore':ore(iron,t),'copper-ore':ore(cop),'coal':ore(1),'stone':ore(1),'uranium-ore':dict(tiles150=0,amount150=0)}
+        before=[st(100000),st(200000),st(150000)]
+        f=mt_map.build_factors(before)
+        self.assertEqual(f,{'iron-ore':[1.5,0.75,1.0]})
+        after=[st(150000),st(150000),st(150000)]
+        self.assertEqual(mt_map.build_acceptance(before,after,f),[])
+        self.assertTrue(any('tiles within 150' in x for x in mt_map.build_acceptance(before,[st(150000,t=90),st(150000),st(150000)],f)))
+        self.assertTrue(any('wanted about' in x for x in mt_map.build_acceptance(before,[st(100000),st(150000),st(150000)],f)))
+        if shutil.which('luac'):
+            for name,code in (('build',mt_map.LUA_BUILD),('natural',mt_map.LUA_NATURAL)):
+                one=' '.join(l.strip() for l in (code % '[==[{}]==]').splitlines() if l.strip())
+                r=subprocess.run(['luac','-p','-'],input=one,capture_output=True,text=True)
+                self.assertEqual(r.returncode,0,name+': '+r.stderr)
+
     def test_natural_map_fairness(self):
         # (note-mt309-z16) the public map's seed search: hard bounds pick the seed, the build evens the rest
         def start(iron=200000,near=60,water=800,nest=300,n4=3,cliffs=10):
