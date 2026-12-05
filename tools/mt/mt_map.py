@@ -620,10 +620,130 @@ def cmd_contacts(a):
     print(json.dumps(res, indent=1))
 
 
+# (mt309 note-mt309-z16) The public run's map: a normal infinite map (default generation, the starts the game's own
+# starting points with its starter patches and water), chosen by seed. Per start: each ore's nearest tile and its
+# tiles and amount within 150, water within 100, cliffs within 150, the nearest nest and nests within 400, uranium
+# within 300, and the crude oil out to OIL_R from the middle (the build later keeps one shared field in the middle and
+# removes natural oil within oil_clear of each start). Fair when every bound in natural_verdict holds.
+ORES = ("iron-ore", "copper-ore", "coal", "stone")
+OIL_R = 900
+LUA_NATURAL = r"""
+local s=game.surfaces.nauvis local P=helpers.json_to_table(%s) local out={starts={},oil={}}
+local function dist(a,b) return math.sqrt((a.x-b.x)^2+(a.y-b.y)^2) end
+for _,st in ipairs(P.starts) do local c={x=st[2],y=st[3]} local o={name=st[1]}
+  for _,ore in ipairs{"iron-ore","copper-ore","coal","stone","uranium-ore"} do local near,t,a=nil,0,0
+    for _,e in pairs(s.find_entities_filtered{position=c,radius=300,name=ore}) do local d=dist(e.position,c)
+      if not near or d<near then near=d end if d<=150 then t=t+1 a=a+e.amount end end
+    o[ore]={near=near and math.floor(near) or nil,tiles150=t,amount150=a} end
+  o.water100=s.count_tiles_filtered{position=c,radius=100,collision_mask="water_tile"}
+  o.cliffs150=s.count_entities_filtered{position=c,radius=150,type="cliff"}
+  local nn,n4=nil,0 for _,e in pairs(s.find_entities_filtered{position=c,radius=500,type="unit-spawner"}) do local d=dist(e.position,c)
+    if not nn or d<nn then nn=d end if d<=400 then n4=n4+1 end end
+  o.nest_near=nn and math.floor(nn) or nil o.nests400=n4
+  out.starts[#out.starts+1]=o end
+for _,e in pairs(s.find_entities_filtered{position={0,0},radius=P.oil_r,name="crude-oil"}) do out.oil[#out.oil+1]={math.floor(e.position.x),math.floor(e.position.y)} end
+rcon.print(helpers.table_to_json(out))
+"""
+
+
+def natural_verdict(starts, oil, spawns, oil_clear):
+    """(ok, [reasons], worst ratio, nearest other oil per start, [adjustments]) for one seed's three starts. The probe's
+    JSON leaves out a field that was nil in Lua (no tile of an ore in range, no nest within 500).
+    Hard bounds pick the seed (what only the terrain gives): every ore within 150 of every start, nearest-patch
+    distances within 60 of each other, water, cliffs, uranium. The build evens the rest, as public-run-plan-mt309.md
+    says: ore amounts (richness scaled on the same tiles, at most x2), nests (whole nests removed within 250 of a start
+    and down to the fewest count within 400), other oil (whole fields cleared out to an even nearest distance)."""
+    bad, adjust, ratios = [], [], []
+    for ore in ORES:
+        near = [st[ore].get("near") for st in starts]
+        if any(n is None or n > 150 for n in near):
+            bad.append(f"{ore}: not within 150 of every start ({near})"); continue
+        if max(near) - min(near) > 60: bad.append(f"{ore} nearest: {min(near)}..{max(near)} (over 60)")
+        amt = [st[ore].get("amount150", 0) for st in starts]
+        r = max(amt) / max(min(amt), 1); ratios.append(r)
+        if r > 2: bad.append(f"{ore} amount within 150: {min(amt)}..{max(amt)} (over x2, more than the build evens)")
+        elif r > 1.15: adjust.append(f"{ore}: amounts {amt} evened to {max(amt)} (richness x{r:.2f} at most)")
+    if any(st["water100"] < 300 for st in starts): bad.append(f"water within 100: {[st['water100'] for st in starts]} (under 300)")
+    cl = [st["cliffs150"] for st in starts]
+    if max(cl) >= 40 and max(cl) > 2 * max(min(cl), 1): bad.append(f"cliffs within 150: {cl}")
+    un = [st["uranium-ore"].get("near") for st in starts]
+    if any(u is not None for u in un) and (None in un or max(un) - min(un) > 100):
+        bad.append(f"uranium within 300 at some starts only or unevenly: {un}")
+    nn = [st.get("nest_near") or 10**6 for st in starts]
+    n4 = [st.get("nests400", 0) for st in starts]
+    if min(nn) < 250: adjust.append(f"nests: removed within 250 of a start (nearest now {nn})")
+    if max(n4) - min(n4) > 2: adjust.append(f"nests within 400 {n4}: removed down to {min(n4) + 2} at most")
+    # the nearest oil left after the build removes natural oil within oil_clear of each start
+    left = [p for p in oil if all(math.dist(p, sp) > oil_clear for sp in spawns)]
+    near_oil = [min((math.dist(p, sp) for p in left), default=None) for sp in spawns]
+    if None in near_oil: bad.append(f"no natural oil within {OIL_R} of the middle beyond the clear radius")
+    elif max(near_oil) / min(near_oil) > 1.2:
+        adjust.append(f"other oil {[round(x) for x in near_oil]}: whole fields cleared out to about {round(max(near_oil) / 1.2)}")
+    return not bad, bad, round(max(ratios), 3) if ratios else None, near_oil, adjust
+
+
+def natural_mgs(lay, base, seed):
+    mgs = {k: v for k, v in json.loads(json.dumps(base)).items() if not k.startswith("_")}
+    mgs["seed"] = seed
+    mgs["starting_points"] = [{"x": t["spawns"]["nauvis"][0], "y": t["spawns"]["nauvis"][1]} for t in lay["teams"]]
+    return mgs
+
+
+def cmd_natural_search(a):
+    """Per seed: the map made on the iMac with default generation and the three starts as its starting points, the mt
+    server started on it, forces and spawns set (mt_setup), chunks made out to OIL_R from the middle, LUA_NATURAL
+    read, the corridor walk at 64, and the server stopped. Rows in DIR/natural/search.json."""
+    import random
+    sh = os.path.join(HERE, "imac_mt.sh")
+    subprocess.run([sh, "stop"], check=False, capture_output=True)
+    base = json.load(open(os.path.join(a.dir, "factorio/data/map-gen-settings.example.json")))
+    seeds = a.seeds or [random.randrange(1, 2**31) for _ in range(a.count)]
+    out_dir = os.path.join(a.dir, "natural"); os.makedirs(out_dir, exist_ok=True)
+    path = os.path.join(out_dir, "search.json")
+    rows = json.load(open(path)) if os.path.exists(path) else []
+    lay = layout(3, a.distance, a.planet_ring, ["green", "yellow", "blue"], "away", False)
+    spawns = [tuple(t["spawns"]["nauvis"]) for t in lay["teams"]]
+    centre = sum(x for x, _ in spawns) / 3, sum(y for _, y in spawns) / 3
+    oil_clear = max(1.6 * math.dist(spawns[0], centre), 500)
+    for seed in seeds:
+        d = os.path.join(out_dir, str(seed)); os.makedirs(d, exist_ok=True)
+        mgs = natural_mgs(lay, base, seed)
+        json.dump(mgs, open(os.path.join(d, "map-gen-settings.json"), "w"))
+        t0 = time.time(); rd = f"{a.mt_dir}/natural/{seed}"
+        ssh(a.client_host, f"mkdir -p '{rd}'")
+        subprocess.run(["scp", "-q", os.path.join(d, "map-gen-settings.json"), f"{a.client_host}:{rd}/mgs.json"], check=True)
+        ssh(a.client_host, f"'{a.client_app}/Contents/MacOS/factorio' --config '{a.mt_dir}/config/config.ini' --create '{rd}/map.zip' "
+                           f"--map-gen-settings '{rd}/mgs.json' --mod-directory '{a.mt_dir}/mods' > '{rd}/create.out' 2>&1")
+        created = time.time() - t0
+        r = subprocess.run([sh, "start", f"imac:{rd}/map.zip"], capture_output=True, text=True)
+        if r.returncode != 0:
+            print(seed, "start failed:", r.stdout[-300:], r.stderr[-300:], flush=True); continue
+        try:
+            op = op_from(a); t1 = time.time()
+            op.call("mt_setup", {"teams": [{"name": t["name"], "spawns": {"nauvis": t["spawns"]["nauvis"]}} for t in lay["teams"]],
+                                 "create_surfaces": False})
+            op.call("mt_generate", {"surface": "nauvis", "position": [round(centre[0]), round(centre[1])], "radius": math.ceil(OIL_R / 32)})
+            spec = json.dumps({"starts": [[t["name"], *t["spawns"]["nauvis"]] for t in lay["teams"]], "oil_r": OIL_R})
+            got = json.loads(op.lua("/silent-command " + " ".join(l.strip() for l in (LUA_NATURAL % ("[==[" + spec + "]==]")).splitlines() if l.strip())))
+            c, _ = op.call("mt_corridor", {"surface": "nauvis", "nest_margin": 64, "margin": 300, "water": True})
+            open64 = [x.split(":")[0] for x in c["pairs"] if x.split(": ", 1)[1].startswith("open path")]
+            ok, why, worst, near_oil, adjust = natural_verdict(got["starts"], got["oil"], spawns, oil_clear)
+            if len(open64) < 3: ok = False; why.append(f"open routes at 64: {open64}")
+            row = dict(seed=seed, distance=a.distance, ok=ok, worst_ratio=worst, why=why, adjust=adjust, open64=open64,
+                       nearest_other_oil=[round(x) if x else None for x in near_oil], oil_clear=round(oil_clear),
+                       starts=got["starts"], create_s=round(created, 1), measure_s=round(time.time() - t1, 1))
+            rows = [x for x in rows if x["seed"] != seed] + [row]
+            json.dump(rows, open(path, "w"), indent=1)
+            print(json.dumps({k: row[k] for k in ("seed", "ok", "worst_ratio", "why", "adjust", "nearest_other_oil", "create_s", "measure_s")}), flush=True)
+        finally:
+            subprocess.run([sh, "stop"], check=False, capture_output=True)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("layout", "create", "setup", "assign", "join", "chart-test", "report", "contacts", "seed-search", "add-humans"):
+    for name in ("layout", "create", "setup", "assign", "join", "chart-test", "report", "contacts", "seed-search", "add-humans",
+                 "natural-search"):
         p = sub.add_parser(name)
         p.add_argument("--teams", type=int, default=4)
         p.add_argument("--team-names", nargs='+', choices=TEAMS)
@@ -655,13 +775,14 @@ def main():
         p.add_argument("--seconds", type=int, default=60)
         p.add_argument("--humans", action="store_true", help="layout, create: with the human team (HUMAN_TEAM)")
         p.add_argument("--human-factor", type=float, default=HUMAN_FACTOR)
+        p.add_argument("--count", type=int, default=40, help="natural-search: random seeds when --seeds is empty")
     a = ap.parse_args()
-    if os.environ.get('POG_CLAIM_OWNER') and a.cmd in ('setup','assign','join','chart-test','seed-search','add-humans'):
+    if os.environ.get('POG_CLAIM_OWNER') and a.cmd in ('setup','assign','join','chart-test','seed-search','add-humans','natural-search'):
         from run_state import claim
         claim()
     {"layout": cmd_layout, "create": cmd_create, "setup": cmd_setup, "assign": cmd_assign, "join": cmd_join,
      "chart-test": cmd_chart_test, "report": cmd_report, "contacts": cmd_contacts, "seed-search": cmd_seed_search,
-     "add-humans": cmd_add_humans}[a.cmd](a)
+     "add-humans": cmd_add_humans, "natural-search": cmd_natural_search}[a.cmd](a)
 
 
 if __name__ == "__main__":

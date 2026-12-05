@@ -308,7 +308,7 @@ PY
       printf '%s\n' '#!/usr/bin/env bash' "exec python3 '$root/tools/agent-watch-run.py' '$dir' '$2'" > "$prepared"
       chmod +x "$prepared"
     fi
-    # (mt309 note-mt309-z16) an agy seat with its team's own signed-in home (POG_AGY_HOME, set per team by start-mt.sh)
+    # (mt309 note-mt309-z16) an agy seat with its team's own signed-in home (POG_AGY_HOME, set per team by the launcher)
     local home_env=""
     [ "$kind" != agy ] || [ -z "${POG_AGY_HOME:-}" ] || home_env="POG_AGY_HOME='$POG_AGY_HOME' "
     herdr pane run "$1" "${home_env}python3 '$root/tools/agent-scope.py' '$root' '${POG_PROXY:?isolated clients require their provider proxy}' '$prepared'" >/dev/null
