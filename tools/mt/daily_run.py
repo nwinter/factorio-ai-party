@@ -69,7 +69,7 @@ def save_stalls(run):
     return autosave.stalls(text, run)
 
 
-def stall_check(op, run, daily, day):
+def stall_check(op, run, daily, day, before_restart=False):
     """(note-mt309 01:55 reading, operator) At each session end: the day's longest save stall in its record; an alert
     over STALL_ALERT_S (the operator then moves the rotation to 10 minutes)."""
     try:
@@ -79,7 +79,11 @@ def stall_check(op, run, daily, day):
     worst = max((r[1] for r in rows), default=None)
     d = daily.setdefault('days', {}).setdefault(day, {})
     if worst is not None:
-        d['save_stall_max'] = max(worst, d.get('save_stall_max') or 0); d['save_stall_saves'] = len(rows)
+        # (note-mt309-z23) the reader sees the running server's log only: before a restart its saves are kept
+        d['save_stall_max'] = max(worst, d.get('save_stall_max') or 0)
+        d['save_stall_saves'] = len(rows) + d.get('save_stall_saves_before', 0)
+        if before_restart:
+            d['save_stall_saves_before'] = d['save_stall_saves']
         if d['save_stall_max'] > STALL_ALERT_S:
             alert(op, 'save-stall-over-1s', f"{run}: the longest rotating save today stalled the world {d['save_stall_max']} s")
     return worst
@@ -118,6 +122,8 @@ def server_watch(op, run, daily, phase, day, now):
         if daily.get('restart_budget_alert') != day:
             daily['restart_budget_alert'] = day; alert(op, 'server-restart-budget', f'{sv}: {len(done)} restarts today already')
         return ('server', sv, 'no restarts left today')
+    if phase == 'running':
+        stall_check(op, run, daily, day, before_restart=True)
     save = newest_save(run)
     if not save:
         alert(op, 'server-no-save', f'{sv}: no whole rotating save of {run} on the iMac'); return ('server', sv, 'no save')
@@ -227,6 +233,10 @@ def decide(state, daily, now, window, tz, hits, rooms):
         return ('idle', 'the operator stopped the run')
     if phase == 'running':
         if now < ws and day not in daily.get('days', {}):
+            # (note-mt309-z23) resume_run --hold: every seat held until the window, whose start gives all six a fresh
+            # shift (pubt2: on the paused world before the window the seats spent a third of Astra's tokens)
+            if daily.get('hold_before_window'):
+                return ('hold',)
             # (pubt1) launched before the window (a paused launch at 09:40): left alone until the window opens
             return ('idle', 'a launched session waits for the window')
         if not (ws <= now < we):
@@ -292,6 +302,14 @@ def step(run, window, tz, execute, now=None):
         daily.setdefault('days', {})[day] = dict(start=now, minutes=action[1], adopted=True, versions=versions, changed=changed or None)
         daily['paused'] = False
         full_run.event(op, 'session-adopted', day=day, minutes=action[1])
+    elif action[0] == 'hold':
+        with lock(op/'agents.lock'):
+            state = read(op/'full-run.json')
+            for a in state['agents'].values():
+                full_run.stop_client(a); a['held'] = True; a['hold_reason'] = 'window'; a['completed'] = True
+            state['phase'] = 'held-for-window'; write(op/'full-run.json', state)
+        full_run.pause_world(True); daily['paused'] = True
+        full_run.event(op, 'held-for-window', day=day, seats=sorted(state['agents']))
     elif action[0] == 'watch':
         if not watcher_alive(run):
             start_watcher(op, run); alert(op, 'daily-watch-restarted', f'{run}: the watch was not running in the window')
