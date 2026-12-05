@@ -8,12 +8,16 @@ Each step reads the clock and op/full-run.json, so starting it again (after a ch
   watch runs, and resumes the world;
 - in the window with the session running, it makes sure the watch runs (the watch restarts clients that are gone);
 - once the session has ended (the window's end, or a seat's stop) or outside the window, the world stays paused.
+The server watchdog runs at every step: a server that is down for SERVER_DOWN_STEPS steps, or up with RCON silent for
+SERVER_HUNG_STEPS, is restarted from the newest whole rotating save (autosave.py's slots on the iMac), at most
+MAX_RESTARTS a day; outside a session the world is paused again after it.
 A stopped session does not resume the same day; the next window starts once every seat has room again. A session
 starts late in a window only with at least MIN_MINUTES left. The operator's own shutdown (phase stopped) is left alone.
 Without --execute it prints what one step would do."""
 import argparse
 import datetime
 import json
+import os
 import subprocess
 import sys
 import time
@@ -24,6 +28,60 @@ import full_run
 
 MIN_MINUTES = 30
 POLL_S = 30
+SERVER_DOWN_STEPS, SERVER_HUNG_STEPS, MAX_RESTARTS = 2, 10, 3
+IMAC_MT = ROOT/'tools/mt/imac_mt.sh'
+
+
+def server_status():
+    """'up' | 'hung' (the process lives, RCON does not answer) | 'down'."""
+    out = subprocess.run([str(IMAC_MT), 'status'], capture_output=True, text=True, timeout=180).stdout.strip()
+    if out.startswith('running'):
+        return 'hung' if 'RCON does not answer' in out else 'up'
+    return 'down'
+
+
+def newest_save(run):
+    """The newest rotating save of this run on the iMac whose ZIP reads whole."""
+    import autosave
+    code = ('import glob,json,os,sys,zipfile\n'
+            'fs=sorted(glob.glob(sys.argv[1]+"/"+sys.argv[2]+"-auto-*.zip"),key=os.path.getmtime,reverse=True)\n'
+            'for f in fs:\n'
+            '  try:\n'
+            '    with zipfile.ZipFile(f) as z:\n'
+            '      if z.testzip() is None: print(json.dumps([f,os.path.getmtime(f)])); break\n'
+            '  except Exception: pass\n')
+    out = autosave.remote(code, autosave.REMOTE, run).strip()
+    return json.loads(out) if out else None
+
+
+def server_watch(op, run, daily, phase, day, now):
+    """None when the server is fine; else what the watchdog did."""
+    sv = server_status()
+    if sv == 'up':
+        daily['server_bad'] = 0; return None
+    daily['server_bad'] = daily.get('server_bad', 0) + 1
+    if daily['server_bad'] < (SERVER_DOWN_STEPS if sv == 'down' else SERVER_HUNG_STEPS):
+        return ('server', sv, daily['server_bad'])
+    done = [r for r in daily.get('restarts', []) if r.get('day') == day]
+    if len(done) >= MAX_RESTARTS:
+        if daily.get('restart_budget_alert') != day:
+            daily['restart_budget_alert'] = day; alert(op, 'server-restart-budget', f'{sv}: {len(done)} restarts today already')
+        return ('server', sv, 'no restarts left today')
+    save = newest_save(run)
+    if not save:
+        alert(op, 'server-no-save', f'{sv}: no whole rotating save of {run} on the iMac'); return ('server', sv, 'no save')
+    if sv == 'hung':
+        subprocess.run([str(IMAC_MT), 'stop'], capture_output=True, text=True, timeout=180)
+    r = subprocess.run([str(IMAC_MT), 'start', 'imac:' + save[0]], capture_output=True, text=True, timeout=400)
+    ok = r.returncode == 0
+    daily.setdefault('restarts', []).append(dict(day=day, at=now, was=sv, save=save[0], save_mtime=save[1], ok=ok))
+    daily['server_bad'] = 0
+    if ok and phase != 'running':
+        full_run.pause_world(True)
+    alert(op, 'server-restarted' if ok else 'server-restart-failed',
+          f"{sv}: from {save[0].rsplit('/', 1)[-1]} (saved {int((now - save[1]) / 60)} min before)" + ('' if ok else ': ' + (r.stdout + r.stderr)[-300:]))
+    full_run.event(op, 'server-restarted', was=sv, save=save[0], ok=ok)
+    return ('server', sv, 'restarted' if ok else 'restart failed')
 
 
 def window_of(now, window, tz):
@@ -82,10 +140,14 @@ def decide(state, daily, now, window, tz, hits, rooms):
 
 
 def step(run, window, tz, execute, now=None):
-    pinned(); op = op_dir(run); now = now or time.time()
+    op = op_dir(run); os.environ.update(read(op/'full-env.json', {}) or {}); pinned(); now = now or time.time()
     dpath = op/'daily.json'
     daily = read(dpath, {}) or {}
     state = read(op/'full-run.json'); assert state, 'no full-run.json'
+    if execute:
+        did = server_watch(op, run, daily, state['phase'], window_of(now, window, tz)[0], now)
+        if did:
+            daily['last'] = dict(at=now, action=list(did)); write(dpath, daily); return did
     hits, rooms = rooms_for(state, now)
     action = decide(state, daily, now, window, tz, hits, rooms)
     day = window_of(now, window, tz)[0]

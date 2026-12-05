@@ -456,7 +456,7 @@ class FullRunCodexClaude(unittest.TestCase):
                  patch.object(full_run,'indexes',lambda *x:None),patch.object(full_run,'pause_world',lambda p=True:calls.append(('pause',p))),\
                  patch.object(full_run,'stop_client',lambda a:calls.append(('stop',a['name']))),\
                  patch.object(daily_run,'watcher_alive',lambda r:False),patch.object(daily_run,'start_watcher',lambda o,r:calls.append(('watcher',))),\
-                 patch.object(daily_run,'alert',lambda *x:None):
+                 patch.object(daily_run,'alert',lambda *x:None),patch.object(daily_run,'server_watch',lambda *x:None):
                 self.assertEqual(daily_run.step('r','10:00-14:00',tz,True,now=at(10)),('start',240))
                 st=run_state.read(op/'full-run.json');self.assertEqual((st['phase'],st['max_shifts'],st['session_rule']),('running',2,True))
                 self.assertEqual(calls,[('change',('g1','g2'),240),('watcher',),('pause',False)])
@@ -464,6 +464,33 @@ class FullRunCodexClaude(unittest.TestCase):
                 self.assertEqual(calls,[('stop','g1'),('stop','g2'),('pause',True)])
                 self.assertEqual(run_state.read(op/'daily.json')['days']['2026-12-07']['end_why'],'ended at the window')
                 self.assertEqual(daily_run.step('r','10:00-14:00',tz,True,now=at(14,3))[0],'idle')
+
+    def test_server_watchdog_restarts_from_the_newest_save(self):
+        import daily_run
+        runs,alerts,pauses=[],[],[]
+        status=['down']
+        class R:
+            def __init__(s,rc=0):s.returncode=rc;s.stdout='';s.stderr=''
+        with tempfile.TemporaryDirectory() as d,patch.object(daily_run,'server_status',lambda:status[0]),\
+             patch.object(daily_run,'newest_save',lambda r:['/x/r-auto-03.zip',1000.0]),\
+             patch.object(daily_run.subprocess,'run',lambda args,**k:(runs.append(args[1:]),R())[1]),\
+             patch.object(daily_run,'alert',lambda op,k,m:alerts.append(k)),patch.object(full_run,'event',lambda *a,**k:None),\
+             patch.object(full_run,'pause_world',lambda p=True:pauses.append(p)):
+            daily={}
+            self.assertEqual(daily_run.server_watch(Path(d),'r',daily,'shifts-complete','2026-12-07',2000.0),('server','down',1))
+            self.assertEqual(runs,[])
+            self.assertEqual(daily_run.server_watch(Path(d),'r',daily,'shifts-complete','2026-12-07',2030.0),('server','down','restarted'))
+            self.assertEqual(runs,[['start','imac:/x/r-auto-03.zip']]);self.assertEqual(pauses,[True]);self.assertEqual(alerts,['server-restarted'])
+            status[0]='hung';runs.clear()
+            for i in range(9):daily_run.server_watch(Path(d),'r',daily,'running','2026-12-07',3000.0+i)
+            self.assertEqual(runs,[])
+            daily_run.server_watch(Path(d),'r',daily,'running','2026-12-07',3100.0)
+            self.assertEqual(runs,[['stop'],['start','imac:/x/r-auto-03.zip']]);self.assertEqual(pauses,[True])
+            daily['restarts'].append(dict(day='2026-12-07'))
+            status[0]='down';runs.clear()
+            for i in range(3):r=daily_run.server_watch(Path(d),'r',daily,'running','2026-12-07',4000.0+i)
+            self.assertEqual(r,('server','down','no restarts left today'));self.assertEqual(runs,[]);self.assertIn('server-restart-budget',alerts)
+            status[0]='up';self.assertIsNone(daily_run.server_watch(Path(d),'r',daily,'running','2026-12-07',5000.0))
 
     def test_session_rule_stops_every_seat_and_pauses(self):
         calls=[]
