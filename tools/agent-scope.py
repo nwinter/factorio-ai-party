@@ -40,6 +40,8 @@ def profile(root,home,proxy=None,native=None,codex=None,keychain=True,team_agy=N
               home/'.gemini/config/projects',
               home/'.gemini/antigravity-cli',home/'.cache/antigravity',*([home/'Library/Keychains'] if keychain else []),
               home/'Dropbox (Personal)/misc/env/agents']+([codex] if codex else [])+([team_agy] if team_agy else [])
+    # (note-mt309-z22) a team-home seat runs the run's own pinned agy copy (~/.pog-agy/bin, POG_AGY_BIN)
+    if team_agy:installs.append(home/'.pog-agy'/'bin')
     allowed=' '.join(f'(subpath {quote(str(p.resolve()))})' for p in installs)
     clauses.append(f'(deny file-read-data file-write* (require-all (subpath {quote(str(home))}) (require-not (require-any {allowed}))))')
     for path in protected:
@@ -169,7 +171,7 @@ def main():
         (agy/'home').mkdir(exist_ok=True,mode=0o700)    # agy's ~/.gemini resolves inside the team home
         # (pubt1) POG_AGY_BIN: agy-local.py otherwise looks for the binary under HOME, which is now the team home
         env.update(HOME=str(agy/'home'),ANTIGRAVITY_APP_DATA_DIR=str(agy/'app'),ANTIGRAVITY_GEMINI_DIR=str(agy/'home/.gemini'),
-                   AGY_CLI_DISABLE_AUTO_UPDATE='1',POG_AGY_BIN=str(Path.home()/'.local/bin/agy'))
+                   AGY_CLI_DISABLE_AUTO_UPDATE='1',POG_AGY_BIN=os.environ.get('POG_AGY_BIN') or str(Path.home()/'.local/bin/agy'))
     policy=Path(command[0]).parent/'.scope.sb'
     keychain=any(k in name for k in ('.agy','.muse')) and not agy   # their own logins need it (note-mt309-i)
     policy.write_text(profile(root,Path.home(),proxy,Path(env['XDG_DATA_HOME']).parent,codex,keychain,agy,

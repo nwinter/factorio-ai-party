@@ -33,6 +33,8 @@ sys.path.insert(0, str(ROOT/'tools'))
 from full_tools import NETGATE_ALLOW
 HOME = Path.home()
 PROMPT = 'Reply with the single word OK.'
+# (note-mt309-z22) the agy a check runs: the run's pinned copy (POG_AGY_BIN) when named, else the owner's
+AGY_BIN = os.environ.get('POG_AGY_BIN') or '/Users/owner/.local/bin/agy'
 REFUSED_UPDATER, REFUSED_HOSTS = 'antigravity-cli-auto-updater-', ('www.gstatic.com',)
 SIGN_IN = re.compile(r'open this link|sign in|log in|login', re.I)
 ANSI = re.compile(r'\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\x1b[()][A-Z0-9]|\r')
@@ -151,7 +153,7 @@ def start(a):
     before = owner_folders()
     gp, proxy = gate(work)
     try:
-        sh = script(work, '.agy-login.sh', 'exec /Users/owner/.local/bin/agy', proxy)
+        sh = script(work, '.agy-login.sh', f'exec {AGY_BIN}', proxy)
         cmd, env = scoped(home, work, proxy, sh)
         if a.until_prompt is None:
             rc = subprocess.run(cmd, env=env, cwd=work).returncode
@@ -190,7 +192,7 @@ def check(a):
         cmd, env = scoped(home, work, proxy, sh)
         rc = subprocess.run(cmd, env=env, cwd=work, capture_output=True, timeout=60).returncode
         checks['keychain_probe'] = dict(ok=rc in (126, 44), exit=rc, refused=rc == 126)
-        sh = script(work, '.agy-reply.sh', f"exec /Users/owner/.local/bin/agy -p '{PROMPT}' < /dev/null", proxy)
+        sh = script(work, '.agy-reply.sh', f"exec {AGY_BIN} -p '{PROMPT}' < /dev/null", proxy)
         cmd, env = scoped(home, work, proxy, sh)
         r = subprocess.run(cmd, env=env, cwd=work, capture_output=True, text=True, timeout=300)
         out = r.stdout + r.stderr

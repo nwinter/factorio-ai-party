@@ -168,12 +168,14 @@ def start_watcher(op, run):
 
 
 CLIS = {'claude': ['/Users/owner/.local/bin/claude', '--version'], 'codex': ['codex', '--version'],
-        'agy': ['/Users/owner/.local/bin/agy', '--version']}
+        'agy': ['/Users/owner/.local/bin/agy', '--version']}   # agy: the run's POG_AGY_BIN when it names one
 
 
 def cli_versions():
     out = {}
     for k, cmd in CLIS.items():
+        if k == 'agy' and os.environ.get('POG_AGY_BIN'):
+            cmd = [os.environ['POG_AGY_BIN'], '--version']
         try: out[k] = subprocess.run(cmd, capture_output=True, text=True, timeout=30).stdout.strip().splitlines()[0]
         except Exception as e: out[k] = f'unreadable: {e}'[:80]
     return out
