@@ -506,6 +506,16 @@ class FullRunCodexClaude(unittest.TestCase):
                 todo=resume_run.plan('pub1')
             self.assertEqual([t['argv'][1] for t in todo],['tools/mt/team_views.py',str(resume_run.ROOT/'tools/mt/daily_run.py')])
             self.assertEqual(resume_run.command_words(rows[1]['argv'])[0],'tools/score-loop.sh')
+            ws=json.dumps({'result':{'workspaces':[{'workspace_id':'w9','label':'player-of-games'},{'workspace_id':'w2','label':'x'}]}})
+            run_state.write(op/'full-env.json',{'HERDR_WORKSPACE_ID':'w5'})
+            class R:stdout=ws
+            with patch.object(resume_run.subprocess,'run',lambda *a,**k:R()):
+                self.assertEqual(resume_run.herdr_workspace(op,False)[0],True);self.assertEqual(run_state.read(op/'full-env.json')['HERDR_WORKSPACE_ID'],'w5')
+                ok,note=resume_run.herdr_workspace(op,True);self.assertTrue(ok);self.assertIn('w9',note)
+                self.assertEqual(run_state.read(op/'full-env.json')['HERDR_WORKSPACE_ID'],'w9')
+                self.assertIn('kept',resume_run.herdr_workspace(op,True)[1])
+            R.stdout=json.dumps({'result':{'workspaces':[{'workspace_id':'w2','label':'x'}]}});run_state.write(op/'full-env.json',{'HERDR_WORKSPACE_ID':'w5'})
+            with patch.object(resume_run.subprocess,'run',lambda *a,**k:R()):self.assertFalse(resume_run.herdr_workspace(op,True)[0])
 
     def test_session_rule_stops_every_seat_and_pauses(self):
         calls=[]

@@ -3,6 +3,9 @@
   tools/mt/resume_run.py RUN [--execute]
 - every helper start-mt.sh recorded (op/helpers.jsonl: argv, cwd, log) that is not running is started again, with the
   run's environment (op/full-env.json) and its log appended;
+- the run's herdr workspace (full-env.json's HERDR_WORKSPACE_ID, where relaunched clients open their tabs) is checked
+  first: when herdr no longer has it, the workspace labelled HERDR_LABEL is written there instead, and with none, nothing
+  starts (open herdr first);
 - daily_run.py's loop is started when it is not running; its first step restarts the full_run watch in a session (the
   watch restarts clients that are gone) or keeps the world paused outside one, and its server watchdog restarts a
   server that is down.
@@ -13,7 +16,30 @@ import os
 import subprocess
 import sys
 
-from run_state import ROOT, op_dir, read
+from run_state import ROOT, op_dir, read, write
+
+HERDR = os.path.expanduser('~/.local/bin/herdr')
+HERDR_LABEL = 'player-of-games'
+
+
+def herdr_workspace(op, execute):
+    """(ok, note): the run's saved workspace if herdr has it, else the one labelled HERDR_LABEL (saved when executing)."""
+    env = read(op/'full-env.json', {}) or {}
+    try:
+        out = subprocess.run([HERDR, 'workspace', 'list'], capture_output=True, text=True, timeout=20).stdout
+        ws = json.loads(out)['result']['workspaces']
+    except Exception as e:
+        return False, f'herdr does not answer ({e}); open it first'
+    ids = {w['workspace_id'] for w in ws}
+    if env.get('HERDR_WORKSPACE_ID') in ids:
+        return True, f"workspace {env['HERDR_WORKSPACE_ID']} kept"
+    named = [w['workspace_id'] for w in ws if w.get('label') == HERDR_LABEL]
+    if not named:
+        return False, f"herdr has no workspace {env.get('HERDR_WORKSPACE_ID')} and none labelled {HERDR_LABEL}"
+    old = env.get('HERDR_WORKSPACE_ID')
+    if execute:
+        env['HERDR_WORKSPACE_ID'] = named[0]; write(op/'full-env.json', env); (op/'full-env.json').chmod(0o600)
+    return True, f"workspace {old} gone: {named[0]} ({HERDR_LABEL}) instead"
 
 
 def running_commands():
@@ -74,8 +100,11 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('run'); p.add_argument('--execute', action='store_true')
     a = p.parse_args()
+    ok, note = herdr_workspace(op_dir(a.run), a.execute)
     rows = plan(a.run)
-    out = dict(run=a.run, start=[' '.join(r['argv']) for r in rows])
+    out = dict(run=a.run, herdr=note, start=[' '.join(r['argv']) for r in rows])
+    if not ok:
+        out['started'] = False; print(json.dumps(out, indent=1)); sys.exit(1)
     if a.execute and rows:
         out['pids'] = start(a.run, rows)
     print(json.dumps(out, indent=1))
