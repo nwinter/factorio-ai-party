@@ -57,6 +57,34 @@ def newest_save(run):
     return json.loads(out) if out else None
 
 
+STALL_ALERT_S = 1.0
+
+
+def save_stalls(run):
+    """The run's rotating saves in the server's log since it last started: [[file, seconds], ...] (autosave.stalls)."""
+    import autosave, shlex
+    text = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', os.environ.get('IMAC_HOST', 'imac.local'),
+                           'cat ' + shlex.quote(os.environ.get('MT_DIR', '/Users/owner/pog-mt21') + '/server.out')],
+                          capture_output=True, text=True, timeout=60).stdout
+    return autosave.stalls(text, run)
+
+
+def stall_check(op, run, daily, day):
+    """(note-mt309 01:55 reading, operator) At each session end: the day's longest save stall in its record; an alert
+    over STALL_ALERT_S (the operator then moves the rotation to 10 minutes)."""
+    try:
+        rows = save_stalls(run)
+    except Exception as e:
+        alert(op, 'save-stall-unread', e); return None
+    worst = max((r[1] for r in rows), default=None)
+    d = daily.setdefault('days', {}).setdefault(day, {})
+    if worst is not None:
+        d['save_stall_max'] = max(worst, d.get('save_stall_max') or 0); d['save_stall_saves'] = len(rows)
+        if d['save_stall_max'] > STALL_ALERT_S:
+            alert(op, 'save-stall-over-1s', f"{run}: the longest rotating save today stalled the world {d['save_stall_max']} s")
+    return worst
+
+
 RESTART_NOTICE = ('Note from the run: the game server restarted after a fault, and the world went back to a save from about '
                   '{m} minutes ago. What you did or wrote down in those last {m} minutes did not happen in the world as it is now; '
                   'check the current state before you continue.')
@@ -245,6 +273,7 @@ def step(run, window, tz, execute, now=None):
         full_run.pause_world(True); daily['paused'] = True
         d = daily.setdefault('days', {}).setdefault(day, {}); d.update(end=now, end_why='ended at the window')
         full_run.event(op, 'session-ended', day=day, why='window')
+        stall_check(op, run, daily, day)
     elif action[0] == 'pause':
         full_run.pause_world(True); daily['paused'] = True
         why = 'a seat reached its stop' if state['phase'] == 'session-stopped' else 'the shift ended'
@@ -252,6 +281,7 @@ def step(run, window, tz, execute, now=None):
         sday = window_of(stop.get('at', now), window, tz)[0]
         d = daily.setdefault('days', {}).setdefault(sday, {}); d.setdefault('end', now); d['end_why'] = why
         full_run.event(op, 'session-ended', day=sday, why=why)
+        stall_check(op, run, daily, sday)
     elif action[0] == 'wait' and daily.get('waiting') != [day, action[1]]:
         daily['waiting'] = [day, action[1]]; alert(op, 'daily-waiting', action[1])
     daily['last'] = dict(at=now, action=list(action))

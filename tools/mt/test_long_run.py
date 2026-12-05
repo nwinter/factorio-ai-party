@@ -457,7 +457,7 @@ class FullRunCodexClaude(unittest.TestCase):
                  patch.object(full_run,'indexes',lambda *x:None),patch.object(full_run,'pause_world',lambda p=True:calls.append(('pause',p))),\
                  patch.object(full_run,'stop_client',lambda a:calls.append(('stop',a['name']))),\
                  patch.object(daily_run,'watcher_alive',lambda r:False),patch.object(daily_run,'start_watcher',lambda o,r:calls.append(('watcher',))),\
-                 patch.object(daily_run,'alert',lambda *x:None),patch.object(daily_run,'server_watch',lambda *x:None),\
+                 patch.object(daily_run,'alert',lambda *x:None),patch.object(daily_run,'server_watch',lambda *x:None),patch.object(daily_run,'stall_check',lambda *x:None),\
                  patch.object(daily_run,'cli_versions',lambda:{'claude':'2.1.333'}):
                 self.assertEqual(daily_run.step('r','10:00-14:00',tz,True,now=at(10)),('start',240))
                 st=run_state.read(op/'full-run.json');self.assertEqual((st['phase'],st['max_shifts'],st['session_rule']),('running',2,True))
@@ -578,6 +578,15 @@ class FullRunCodexClaude(unittest.TestCase):
         self.assertEqual({s[2] for s in sent},{daily_run.RESTART_NOTICE.format(m=5)})
         self.assertEqual({(s[1],s[3]) for s in sent},{('g1','green'),('b1','blue')})
         self.assertNotIn('green',sent[0][2]);self.assertNotIn('blue',sent[0][2])
+
+    def test_stall_check_records_and_alerts_over_a_second(self):
+        import daily_run
+        alerts=[];rows=[[['pubt1-auto-01.zip',0.32],['pubt1-auto-02.zip',0.43]]]
+        with patch.object(daily_run,'save_stalls',lambda r:rows[0]),patch.object(daily_run,'alert',lambda op,k,m:alerts.append(k)):
+            daily={};self.assertEqual(daily_run.stall_check(None,'pubt1',daily,'d1'),0.43)
+            self.assertEqual((daily['days']['d1']['save_stall_max'],alerts),(0.43,[]))
+            rows[0]=[['pubt1-auto-03.zip',1.2]];daily_run.stall_check(None,'pubt1',daily,'d1')
+            self.assertEqual((daily['days']['d1']['save_stall_max'],alerts),(1.2,['save-stall-over-1s']))
 
     def test_session_rule_stops_every_seat_and_pauses(self):
         calls=[]
