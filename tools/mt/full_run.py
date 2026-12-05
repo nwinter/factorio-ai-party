@@ -442,12 +442,13 @@ def watch(run):
                         for a in state['agents'].values():
                             if now<a['deadline']:watch_agent(op,state,a,now,panes,hits,rooms)
                         if os.environ.get('POG_IDLE_NUDGE','1')=='1':nudge(op,state,now)
+                        # inside the lock and before the write: the pause's alert mark is kept in full-run.json
+                        try:quiet_watch(op,state);state.pop('quiet_error',None)
+                        except Exception as e:
+                            if state.get('quiet_error')!=str(e)[:200]:state['quiet_error']=str(e)[:200];alert(op,'quiet-watch-error',e)
                     state['heartbeat']=time.time();indexes(op,state);write(op/'full-run.json',state)
                 # Outside the mutation lock: reading transcripts never holds up an operator shift.
                 searches(op,state,force=state['phase']=='shifts-complete')
-                if state['phase']=='running':
-                    try:quiet_watch(op,state)
-                    except Exception as e:alert(op,'quiet-watch-error',e)
                 if state['phase']=='shifts-complete':return
             except BlockingIOError:pass # a deliberate operator shift holds the mutation lock
             except Exception as e:alert(op,'watchdog-error',e)
