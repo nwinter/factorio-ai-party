@@ -492,6 +492,21 @@ class FullRunCodexClaude(unittest.TestCase):
             self.assertEqual(r,('server','down','no restarts left today'));self.assertEqual(runs,[]);self.assertIn('server-restart-budget',alerts)
             status[0]='up';self.assertIsNone(daily_run.server_watch(Path(d),'r',daily,'running','2026-12-07',5000.0))
 
+    def test_resume_starts_only_recorded_helpers_that_are_gone(self):
+        import resume_run
+        with tempfile.TemporaryDirectory() as d:
+            op=Path(d)
+            rows=[{'cwd':'/r','log':'/r/a.log','argv':['python3','tools/mt/autosave.py','watch','pub1']},
+                  {'cwd':'/r','log':'/dev/null','argv':['POG_FORCE=green','tools/score-loop.sh','/r/op/green','120','imac2']},
+                  {'cwd':'/r','log':'/r/b.log','argv':['python3','tools/mt/team_views.py','pub1','--every','5']}]
+            (op/'helpers.jsonl').write_text('\n'.join(json.dumps(r) for r in rows+[rows[0]])+'\nnot json\n')
+            run_state.write(op/'full-run.json',{'phase':'running'})
+            ps=['/opt/homebrew/bin/python3 tools/mt/autosave.py watch pub1','/bin/bash tools/score-loop.sh /r/op/green 120 imac2']
+            with patch.object(resume_run,'op_dir',lambda r:op),patch.object(resume_run,'running_commands',lambda:ps):
+                todo=resume_run.plan('pub1')
+            self.assertEqual([t['argv'][1] for t in todo],['tools/mt/team_views.py',str(resume_run.ROOT/'tools/mt/daily_run.py')])
+            self.assertEqual(resume_run.command_words(rows[1]['argv'])[0],'tools/score-loop.sh')
+
     def test_session_rule_stops_every_seat_and_pauses(self):
         calls=[]
         state={'phase':'running','agents':{'g1':{'name':'g1'},'g2':{'name':'g2'}}}

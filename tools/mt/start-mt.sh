@@ -164,6 +164,14 @@ fi
 op=$root/runs/$run/op
 mkdir -p "$op"
 log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$op/start.log"; }
+# (mt309 note-mt309-z18) helper LOG [VAR=value ...] COMMAND ARGS...: started in the background (its pid in $!) and
+# recorded in op/helpers.jsonl (argv, cwd, log), so tools/mt/resume_run.py can start again any that are gone after a
+# chonk restart.
+helper() {
+  local logf=$1; shift
+  python3 -c 'import json,os,sys,time; print(json.dumps({"cwd":os.getcwd(),"log":sys.argv[1],"argv":sys.argv[2:],"at":time.time()}))' "$logf" "$@" >> "$op/helpers.jsonl"
+  nohup env "$@" >>"$logf" 2>&1 &
+}
 cp "$teams_file" "$op/teams.tsv"
 if [ "$run_mode" = full ]; then
   python3 - "$teams_file" <<'PY'
@@ -253,7 +261,7 @@ PY
 fi
 if [ "${MT_EXPECT_VERSION:-}" = 2.1.24 ] && [ "${POG_AUTOSAVE:-1}" = 1 ]; then
   python3 tools/mt/autosave.py arm "$run" | while read -r line; do log "autosave: $line"; done
-  nohup python3 tools/mt/autosave.py watch "$run" >"$op/autosave.log" 2>&1 &
+  helper "$op/autosave.log" python3 tools/mt/autosave.py watch "$run"
   echo $! >> "$op/helpers.pid"
 fi
 log "world: $(python3 tools/pog.py --world "$world" rcon "/silent-command rcon.print('tick ' .. game.tick .. (game.tick_paused and ' (paused)' or ''))" 2>&1)"
@@ -292,7 +300,7 @@ for t in $teams; do
   done
   python3 tools/team_bots.py "$td/team.tsv" "$world" "$t" 2>&1 | while read -r line; do log "$t bot $line"; done
   python3 tools/mt/identities.py "$teams_file" "$t" --world "$world" --execute | while read -r line; do log "$t identity $line"; done
-  nohup python3 tools/fh_broker.py --world "$world" --dir "$td/.sock" --log "$td/broker.log" $(members "$td/team.tsv") >"$td/broker.err" 2>&1 &
+  helper "$td/broker.err" python3 tools/fh_broker.py --world "$world" --dir "$td/.sock" --log "$td/broker.log" $(members "$td/team.tsv")
   echo $! > "$td/broker.pid"
   last=$(members "$td/team.tsv" | tail -1)
   for _ in $(seq 1 20); do [ -S "$td/.sock/$last.sock" ] && break; sleep 0.5; done
@@ -308,7 +316,7 @@ PY
     python3 "$tree/tools/full_tools.py" carry "$td" "$(previous_dir "$t")" $(members "$td/team.tsv") 2>&1 | while read -r line; do log "$t $line"; done || true
   fi
   if [ "${POG_FULL_TOOLS:-0}" = 1 ]; then
-    nohup python3 "$tree/tools/full_tools.py" sync "$td" 5 >>"$td/team-tools-sync.log" 2>&1 &
+    helper "$td/team-tools-sync.log" python3 "$tree/tools/full_tools.py" sync "$td" 5
     echo $! >> "$td/helpers.pid"
   fi
   awk -F'\t' '!/^#/ && $2 == "agy" {f = 1} END {exit !f}' "$td/team.tsv" && has_agy=1
@@ -316,7 +324,7 @@ done
 if [ "$has_agy" = 1 ]; then
   if guard=$(python3 tools/agy_memguard.py --check); then log "$guard"
   else
-    nohup python3 tools/agy_memguard.py --log "$op/agy-memguard.log" >/dev/null 2>&1 &
+    helper /dev/null python3 tools/agy_memguard.py --log "$op/agy-memguard.log"
     log "agy memory guard started: pid $!, log $op/agy-memguard.log (it runs across shifts)"
   fi
 fi
@@ -342,7 +350,7 @@ if [ "${POG_MT_CAM:-1}" = 1 ]; then
   if [ "$paused_start" != 1 ]; then
     python3 tools/mt/imac_cam.py start 2>&1 | while read -r line; do log "camera: $line"; done
   fi
-  nohup python3 tools/mt/imac_cam.py sync "$run" --tree "$root" >"$op/cam-sync.log" 2>&1 &
+  helper "$op/cam-sync.log" python3 tools/mt/imac_cam.py sync "$run" --tree "$root"
   echo $! >> "$op/helpers.pid"
 else
   log "camera: off (POG_MT_CAM=0): ./shot fails"
@@ -353,7 +361,7 @@ fi
 # in ~ or the system. Refusals in op/netgate.jsonl (the team page counts them). Stopped with the helpers.
 if [ "${POG_NETGATE:-0}" = 1 ]; then
   python3 tools/full_tools.py netgate-config "$op/netgate.json" "$op/netgate.tsv" "$rundir"/*/team.tsv | while read -r line; do log "netgate: $line"; done
-  nohup python3 tools/mt/netgate.py "$op/netgate.json" "$op/netgate.jsonl" >"$op/netgate.err" 2>&1 &
+  helper "$op/netgate.err" python3 tools/mt/netgate.py "$op/netgate.json" "$op/netgate.jsonl"
   echo $! >> "$op/helpers.pid"
   log "netgate: pid $!, log $op/netgate.jsonl"
 fi
@@ -432,14 +440,14 @@ done < "$op/panes.txt"
 # agent, in op/TEAM/; tools/mt/team_views.py puts them beside the team's board and tells in op/views.html.
 for t in $teams; do
   mkdir -p "$op/$t"
-  POG_FORCE=$t nohup tools/score-loop.sh "$op/$t" "${POG_SCORE_EVERY:-120}" "$world" >/dev/null 2>&1 &
+  helper /dev/null POG_FORCE="$t" tools/score-loop.sh "$op/$t" "${POG_SCORE_EVERY:-120}" "$world"
   echo $! >> "$op/helpers.pid"
   first_bot=$(awk -v t="$t" '$1 == t {print $2; exit}' "$op/panes.txt")
   [ -n "$first_bot" ] || continue
-  nohup python3 tools/chat-log.py --world "$world" --bot "$first_bot" "$op/$t/chat.jsonl" >"$op/$t/chat-log.err" 2>&1 &
+  helper "$op/$t/chat-log.err" python3 tools/chat-log.py --world "$world" --bot "$first_bot" "$op/$t/chat.jsonl"
   echo $! >> "$op/helpers.pid"
 done
-nohup python3 tools/mt/team_views.py "$run" --every "${POG_VIEWS_EVERY:-5}" >"$op/team-views.err" 2>&1 &
+helper "$op/team-views.err" python3 tools/mt/team_views.py "$run" --every "${POG_VIEWS_EVERY:-5}"
 echo $! >> "$op/helpers.pid"
 # POG_MT_STREAM=1: the stream service per team (tools/stream/serve.py --team), its overlay at 127.0.0.1:879N (red
 # 8791, then in teams-file order; 8788 is world n's): no camera calls or highlights (pog-cam1 renders the agents'
@@ -460,8 +468,8 @@ for line in open(sys.argv[1]):
 json.dump({"title": "Factorio: Space Age", "subtitle": "real time", "space_age": True, "agents": agents, "cameras": [],
            "show": False, "cuts": False, "highlights": False, "replays": False, "night": False}, open(sys.argv[2], "w"), indent=1)
 EOF
-    nohup "$app_py" tools/stream/serve.py --world "$world" --team "$t" --run "$td/stream.json" --port $port --poll 5 \
-      --no-camera --no-highlights --no-replays --no-night --no-cuts --log-dir "$op/$t/stream-logs" >"$op/$t/stream-service.log" 2>&1 &
+    helper "$op/$t/stream-service.log" "$app_py" tools/stream/serve.py --world "$world" --team "$t" --run "$td/stream.json" --port $port --poll 5 \
+      --no-camera --no-highlights --no-replays --no-night --no-cuts --log-dir "$op/$t/stream-logs"
     echo $! >> "$op/helpers.pid"
     echo "$t http://127.0.0.1:$port/" >> "$op/streams.txt"
     log "$t stream: http://127.0.0.1:$port/ (pid $!)"
