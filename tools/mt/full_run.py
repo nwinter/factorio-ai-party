@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 
 from run_state import ROOT, alert, command, lock, op_dir, pinned, read, write
 from team_views import Reader
@@ -502,7 +503,13 @@ def searches(op,state,force=False):
 def watch(run):
     op=op_dir(run);stop=threading.Event();panes=pane_resume.HerdrPanes()
     for sig in (signal.SIGTERM,signal.SIGINT):signal.signal(sig,lambda *_:stop.set())
+    # (pubt1) full-watch.log (daily_run's start_watcher appends stdout and stderr): a line at each start and stop, and
+    # a traceback for each error the loop survives, so a watch that dies or misbehaves leaves a trail
+    print(time.strftime('%Y-%m-%d %H:%M:%S'),'watch start pid',os.getpid(),flush=True)
+    import atexit
+    atexit.register(lambda:print(time.strftime('%Y-%m-%d %H:%M:%S'),'watch stop pid',os.getpid(),flush=True))
     with lock(op/'full-watch.lock'):
+        print(time.strftime('%Y-%m-%d %H:%M:%S'),'watch holds the lock',flush=True)
         while not stop.is_set():
             try:
                 pinned()
@@ -540,7 +547,9 @@ def watch(run):
                 searches(op,state,force=state['phase']=='shifts-complete')
                 if state['phase']=='shifts-complete':return
             except BlockingIOError:pass # a deliberate operator shift holds the mutation lock
-            except Exception as e:alert(op,'watchdog-error',e)
+            except Exception as e:
+                print(time.strftime('%Y-%m-%d %H:%M:%S'),'watch error:',flush=True);traceback.print_exc();sys.stdout.flush()
+                alert(op,'watchdog-error',e)
             stop.wait(20)
 
 
