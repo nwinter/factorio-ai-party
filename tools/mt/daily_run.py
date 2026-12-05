@@ -192,6 +192,31 @@ def version_check(op, daily):
     return v, changed
 
 
+# (note-mt309-z22, Nick d27) a line in the site's chat at each session start and planned stop, and at a quota stop
+LINES = {'start': "Today's session has started: all three teams play until {end} PST.",
+         'end': "Today's session has ended. Play resumes at the next daily session, {start}-{end} PST.",
+         'quota': ("Play is paused: one of the models has reached its usage limit, so all teams wait together. Play resumes "
+                   "at the first daily session ({start}-{end} PST) after the limit resets, expected {when}.")}
+
+
+def announce_day(op, daily, day, window, kind, until=None):
+    """One site chat line per day and kind (full_run.say posts only while the public session is live)."""
+    d = daily.setdefault('days', {}).setdefault(day, {})
+    key = 'announced_' + kind
+    if d.get(key):
+        return False
+    start, end = window.split('-')
+    when = time.strftime('%a %b %-d', time.localtime(until)) if until else 'later this week'
+    text = LINES[kind].format(start=start, end=end, when=when)
+    session = read(op/'public-session.json', {}) or {}
+    if session.get('phase') != 'live':
+        return False
+    try:
+        full_run.say(op, f'daily-{day}-{kind}', text); d[key] = time.time(); return True
+    except Exception as e:
+        alert(op, 'announcement-failed', e); return False
+
+
 def decide(state, daily, now, window, tz, hits, rooms):
     """One step's action, from the clock and the state alone: ('start', minutes) | ('watch',) | ('end',) | ('pause',)
     | ('wait', why) | ('idle', why)."""
@@ -200,6 +225,9 @@ def decide(state, daily, now, window, tz, hits, rooms):
     if phase == 'stopped':
         return ('idle', 'the operator stopped the run')
     if phase == 'running':
+        if now < ws and day not in daily.get('days', {}):
+            # (pubt1) launched before the window (a paused launch at 09:40): left alone until the window opens
+            return ('idle', 'a launched session waits for the window')
         if not (ws <= now < we):
             return ('end',)
         # a session launch.py started (paused) and daily_run has not recorded: taken over once
@@ -276,6 +304,7 @@ def step(run, window, tz, execute, now=None):
         d = daily.setdefault('days', {}).setdefault(day, {}); d.update(end=now, end_why='ended at the window')
         full_run.event(op, 'session-ended', day=day, why='window')
         stall_check(op, run, daily, day)
+        announce_day(op, daily, day, window, 'end')
     elif action[0] == 'pause':
         full_run.pause_world(True); daily['paused'] = True
         why = 'a seat reached its stop' if state['phase'] == 'session-stopped' else 'the shift ended'
@@ -284,8 +313,12 @@ def step(run, window, tz, execute, now=None):
         d = daily.setdefault('days', {}).setdefault(sday, {}); d.setdefault('end', now); d['end_why'] = why
         full_run.event(op, 'session-ended', day=sday, why=why)
         stall_check(op, run, daily, sday)
+        announce_day(op, daily, sday, window, 'quota' if state['phase'] == 'session-stopped' else 'end', stop.get('until'))
     elif action[0] == 'wait' and daily.get('waiting') != [day, action[1]]:
         daily['waiting'] = [day, action[1]]; alert(op, 'daily-waiting', action[1])
+    # the start line once the public session is live (it starts a minute or two after the session)
+    if action[0] in ('watch', 'start', 'adopt') and (daily.get('days', {}).get(day) or {}).get('start'):
+        announce_day(op, daily, day, window, 'start')
     daily['last'] = dict(at=now, action=list(action))
     write(dpath, daily)
     return action

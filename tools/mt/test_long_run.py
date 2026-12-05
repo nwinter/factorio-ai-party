@@ -429,6 +429,8 @@ class FullRunCodexClaude(unittest.TestCase):
         self.assertEqual(D(st('running'),{},at(11)),('adopt',180))
         self.assertEqual(D(st('running'),{'days':{'2026-12-07':{}}},at(11)),('watch',))
         self.assertEqual(D(st('running'),{},at(14,1)),('end',))
+        self.assertEqual(D(st('running'),{},at(9,40))[0],'idle')         # a paused launch before the window: left alone
+        self.assertEqual(D(st('running'),{'days':{'2026-12-07':{}}},at(16)),('end',))
         self.assertEqual(D(st('shifts-complete'),{},at(14,1)),('pause',))
         self.assertEqual(D(st('shifts-complete'),{'paused':True},at(9,59))[0],'idle')
         self.assertEqual(D(st('shifts-complete'),{'paused':True},at(10)),('start',240))
@@ -587,6 +589,21 @@ class FullRunCodexClaude(unittest.TestCase):
             self.assertEqual((daily['days']['d1']['save_stall_max'],alerts),(0.43,[]))
             rows[0]=[['pubt1-auto-03.zip',1.2]];daily_run.stall_check(None,'pubt1',daily,'d1')
             self.assertEqual((daily['days']['d1']['save_stall_max'],alerts),(1.2,['save-stall-over-1s']))
+
+    def test_daily_site_lines_once_while_live(self):
+        import daily_run
+        said=[]
+        with tempfile.TemporaryDirectory() as d,patch.object(full_run,'say',lambda op,key,text:said.append((key,text))):
+            op=Path(d);daily={}
+            self.assertFalse(daily_run.announce_day(op,daily,'d1','10:00-14:00','start'))   # session not live: nothing
+            run_state.write(op/'public-session.json',{'phase':'live'})
+            self.assertTrue(daily_run.announce_day(op,daily,'d1','10:00-14:00','start'))
+            self.assertFalse(daily_run.announce_day(op,daily,'d1','10:00-14:00','start'))  # once a day
+            daily_run.announce_day(op,daily,'d1','10:00-14:00','quota',1797184800.0)
+        self.assertEqual([k for k,_ in said],['daily-d1-start','daily-d1-quota'])
+        self.assertIn('14:00 PST',said[0][1]);self.assertIn('usage limit',said[1][1])
+        import announce
+        self.assertFalse(any(announce.PRIVATE.search(t) for _,t in said))
 
     def test_session_rule_stops_every_seat_and_pauses(self):
         calls=[]
