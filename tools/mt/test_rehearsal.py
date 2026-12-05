@@ -102,12 +102,12 @@ class Planning(unittest.TestCase):
         self.assertTrue(ok,why);self.assertEqual(adj,[])
         ok,why,_,_,adj=mt_map.natural_verdict([start(),start(iron=150000),start(nest=180,n4=9)],oil,spawns,554)
         self.assertTrue(ok,why);self.assertTrue(any('iron-ore' in x for x in adj) and any('within 250' in x for x in adj) and any('within 400' in x for x in adj))
-        ok,why,_,_,_=mt_map.natural_verdict([start(),start(iron=50000),start(water=50)],oil,spawns,554)
-        self.assertTrue(any('over x2' in w for w in why) and any('water' in w for w in why))
+        ok,why,_,_,adj=mt_map.natural_verdict([start(),start(iron=50000),start(water=50)],oil,spawns,554)
+        self.assertTrue(any('water' in w for w in why) and any('iron-ore: amounts' in x for x in adj))
         ok,why,_,_,_=mt_map.natural_verdict([start(),start(near=140),start()],oil,spawns,554)
         self.assertTrue(any('iron-ore nearest' in w for w in why))
-        ok,why,_,_,_=mt_map.natural_verdict([start(),start(),start()],[(0,0)],spawns,554)
-        self.assertTrue(any('no natural oil' in w for w in why))
+        ok,why,_,_,adj=mt_map.natural_verdict([start(),start(),start()],[(0,0)],spawns,554)
+        self.assertTrue(ok and any('other oil: none' in x for x in adj))
 
     def test_quota_never_treats_unknown_or_other_profile_as_room(self):
         b=dict(generated_at=1000,profiles=[dict(command='codex',windows=[dict(duration_minutes=10080,percent=99)]),

@@ -650,9 +650,10 @@ def natural_verdict(starts, oil, spawns, oil_clear):
     """(ok, [reasons], worst ratio, nearest other oil per start, [adjustments]) for one seed's three starts. The probe's
     JSON leaves out a field that was nil in Lua (no tile of an ore in range, no nest within 500).
     Hard bounds pick the seed (what only the terrain gives): every ore within 150 of every start, nearest-patch
-    distances within 60 of each other, water, cliffs, uranium. The build evens the rest, as public-run-plan-mt309.md
-    says: ore amounts (richness scaled on the same tiles, at most x2), nests (whole nests removed within 250 of a start
-    and down to the fewest count within 400), other oil (whole fields cleared out to an even nearest distance)."""
+    distances within 60 of each other, water, cliffs, open routes. The build evens the rest, as public-run-plan-mt309.md
+    says: ore amounts (each start's patches within 150 scaled to the middle start's, on the same tiles), uranium
+    (whole patches within 300 removed), nests (whole nests removed within 250 of a start and down to the fewest count
+    within 400 plus 2), other oil (whole fields cleared out to an even nearest distance)."""
     bad, adjust, ratios = [], [], []
     for ore in ORES:
         near = [st[ore].get("near") for st in starts]
@@ -661,14 +662,15 @@ def natural_verdict(starts, oil, spawns, oil_clear):
         if max(near) - min(near) > 60: bad.append(f"{ore} nearest: {min(near)}..{max(near)} (over 60)")
         amt = [st[ore].get("amount150", 0) for st in starts]
         r = max(amt) / max(min(amt), 1); ratios.append(r)
-        if r > 2: bad.append(f"{ore} amount within 150: {min(amt)}..{max(amt)} (over x2, more than the build evens)")
-        elif r > 1.15: adjust.append(f"{ore}: amounts {amt} evened to {max(amt)} (richness x{r:.2f} at most)")
+        mid = sorted(amt)[1]
+        if r > 1.15:   # each start's patches within 150 scaled to the middle start's amount, on the same tiles
+            adjust.append(f"{ore}: amounts {amt} scaled to {mid} (x{min(amt) and mid / min(amt):.2f}..x{mid / max(amt):.2f})")
     if any(st["water100"] < 300 for st in starts): bad.append(f"water within 100: {[st['water100'] for st in starts]} (under 300)")
     cl = [st["cliffs150"] for st in starts]
     if max(cl) >= 40 and max(cl) > 2 * max(min(cl), 1): bad.append(f"cliffs within 150: {cl}")
     un = [st["uranium-ore"].get("near") for st in starts]
-    if any(u is not None for u in un) and (None in un or max(un) - min(un) > 100):
-        bad.append(f"uranium within 300 at some starts only or unevenly: {un}")
+    if any(u is not None for u in un):   # not needed early: whole uranium patches within 300 of a start removed
+        adjust.append(f"uranium within 300 {un}: removed")
     nn = [st.get("nest_near") or 10**6 for st in starts]
     n4 = [st.get("nests400", 0) for st in starts]
     if min(nn) < 250: adjust.append(f"nests: removed within 250 of a start (nearest now {nn})")
@@ -676,7 +678,8 @@ def natural_verdict(starts, oil, spawns, oil_clear):
     # the nearest oil left after the build removes natural oil within oil_clear of each start
     left = [p for p in oil if all(math.dist(p, sp) > oil_clear for sp in spawns)]
     near_oil = [min((math.dist(p, sp) for p in left), default=None) for sp in spawns]
-    if None in near_oil: bad.append(f"no natural oil within {OIL_R} of the middle beyond the clear radius")
+    if None in near_oil:   # the map is infinite: other oil lies farther than the search reads
+        adjust.append(f"other oil: none within {OIL_R} of the middle beyond the clear radius at some starts ({near_oil})")
     elif max(near_oil) / min(near_oil) > 1.2:
         adjust.append(f"other oil {[round(x) for x in near_oil]}: whole fields cleared out to about {round(max(near_oil) / 1.2)}")
     return not bad, bad, round(max(ratios), 3) if ratios else None, near_oil, adjust
