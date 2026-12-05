@@ -426,7 +426,8 @@ class FullRunCodexClaude(unittest.TestCase):
         st=lambda phase:{'phase':phase,'agents':{'g1':{},'g2':{}}}
         room={'g1':'ok','g2':'ok'}
         D=lambda s,d,now,hits={},rooms=room:daily_run.decide(s,d,now,'10:00-14:00',tz,hits,rooms)
-        self.assertEqual(D(st('running'),{},at(11)),('watch',))
+        self.assertEqual(D(st('running'),{},at(11)),('adopt',180))
+        self.assertEqual(D(st('running'),{'days':{'2026-12-07':{}}},at(11)),('watch',))
         self.assertEqual(D(st('running'),{},at(14,1)),('end',))
         self.assertEqual(D(st('shifts-complete'),{},at(14,1)),('pause',))
         self.assertEqual(D(st('shifts-complete'),{'paused':True},at(9,59))[0],'idle')
