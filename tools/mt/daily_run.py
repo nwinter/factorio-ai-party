@@ -57,6 +57,26 @@ def newest_save(run):
     return json.loads(out) if out else None
 
 
+RESTART_NOTICE = ('Note from the run: the game server restarted after a fault, and the world went back to a save from about '
+                  '{m} minutes ago. What you did or wrote down in those last {m} minutes did not happen in the world as it is now; '
+                  'check the current state before you continue.')
+
+
+def restart_notice(op, minutes):
+    """(operator on pubt1) The same line to every seat after a server restart: how far the world went back. No team or
+    rival facts. Returns the seats told."""
+    from team_views import Reader
+    state = read(op/'full-run.json', {}) or {}
+    reader, told = Reader(), []
+    text = RESTART_NOTICE.format(m=max(1, round(minutes)))
+    for a in state.get('agents', {}).values():
+        try:
+            reader.op('tell', {'to': a['name'], 'text': text}, team=a['team']); told.append(a['name'])
+        except Exception as e:
+            alert(op, 'restart-notice-failed', f"{a['name']}: {e}")
+    return told
+
+
 def server_watch(op, run, daily, phase, day, now):
     """None when the server is fine; else what the watchdog did."""
     sv = server_status()
@@ -81,6 +101,8 @@ def server_watch(op, run, daily, phase, day, now):
     daily['server_bad'] = 0
     if ok and phase != 'running':
         full_run.pause_world(True)
+    if ok:
+        daily['restarts'][-1]['told'] = restart_notice(op, (now - save[1]) / 60)
     alert(op, 'server-restarted' if ok else 'server-restart-failed',
           f"{sv}: from {save[0].rsplit('/', 1)[-1]} (saved {int((now - save[1]) / 60)} min before)" + ('' if ok else ': ' + (r.stdout + r.stderr)[-300:]))
     full_run.event(op, 'server-restarted', was=sv, save=save[0], ok=ok)

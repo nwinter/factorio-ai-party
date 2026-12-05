@@ -477,7 +477,7 @@ class FullRunCodexClaude(unittest.TestCase):
              patch.object(daily_run,'newest_save',lambda r:['/x/r-auto-03.zip',1000.0]),\
              patch.object(daily_run.subprocess,'run',lambda args,**k:(runs.append(args[1:]),R())[1]),\
              patch.object(daily_run,'alert',lambda op,k,m:alerts.append(k)),patch.object(full_run,'event',lambda *a,**k:None),\
-             patch.object(full_run,'pause_world',lambda p=True:pauses.append(p)):
+             patch.object(full_run,'pause_world',lambda p=True:pauses.append(p)),patch.object(daily_run,'restart_notice',lambda op,m:['g1']):
             daily={}
             self.assertEqual(daily_run.server_watch(Path(d),'r',daily,'shifts-complete','2026-12-07',2000.0),('server','down',1))
             self.assertEqual(runs,[])
@@ -566,6 +566,18 @@ class FullRunCodexClaude(unittest.TestCase):
                 st['agents']['neon']['inner_seen']=1000.0
                 full_run.watch_agent(Path(d),st,st['agents']['neon'],1300.0,P(),{},{},crash)
             self.assertEqual(calls,[(['neon'],'restart')])
+
+    def test_restart_notice_tells_every_seat_the_same_line(self):
+        import daily_run, team_views
+        sent=[]
+        class R:
+            def op(self,action,args,team=None):sent.append((action,args['to'],args['text'],team))
+        with tempfile.TemporaryDirectory() as d,patch.object(team_views,'Reader',R):
+            run_state.write(Path(d)/'full-run.json',{'agents':{'g1':{'name':'g1','team':'green'},'b1':{'name':'b1','team':'blue'}}})
+            self.assertEqual(sorted(daily_run.restart_notice(Path(d),5.4)),['b1','g1'])
+        self.assertEqual({s[2] for s in sent},{daily_run.RESTART_NOTICE.format(m=5)})
+        self.assertEqual({(s[1],s[3]) for s in sent},{('g1','green'),('b1','blue')})
+        self.assertNotIn('green',sent[0][2]);self.assertNotIn('blue',sent[0][2])
 
     def test_session_rule_stops_every_seat_and_pauses(self):
         calls=[]
