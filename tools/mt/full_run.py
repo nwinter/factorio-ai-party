@@ -121,7 +121,7 @@ def live_client(a):
 
 # (pubt1, operator 00:20) A live wrapper is not a live agent: agy's loop retries a failed agent every 30 s forever
 # (both Neon seats exited at launch and read live for 45 min). The agent's own process among the wrapper's descendants:
-INNER = {'agy': re.compile(r'(^|/)agy(\s|$)'), 'codex': re.compile(r'(^|/)codex(-[\w-]+)?(\s|$)'),
+INNER = {'agy': re.compile(r'(^|/)agy(-[0-9][\w.]*)?(\s|$)'), 'codex': re.compile(r'(^|/)codex(-[\w-]+)?(\s|$)'),
          'claude': re.compile(r'(^|/)claude(\s|$)')}
 INNER_GRACE_S = 180      # missing this long: dead (a healthy agy's gap between runs is under 60 s)
 INNER_WAIT_S = 60        # a sleep this long or longer in the loop is a quota wait, not a retry after a failure

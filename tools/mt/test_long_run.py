@@ -558,6 +558,14 @@ class FullRunCodexClaude(unittest.TestCase):
             self.assertTrue(full_run.inner_dead(neon,crash,1281.0))         # 181 s since last seen
             self.assertFalse(full_run.inner_dead(neon,quota,1300.0))       # a quota wait resets it
             self.assertIsNone(full_run.inner_state({'name':'opus','kind':'claude','folder':d},healthy))  # no wrapper: claude_client decides
+            # (pubt2) the run's pinned agy copy is the agent too; agy-local.py and the loop script are not
+            pinned=[(101,100,'bash /x/neon/.agy-loop.sh'),(103,101,'python3 /x/tools/agy-local.py -p go'),
+                    (104,103,'/Users/owner/.pog-agy/bin/agy-1.5.25 --output-format stream-json -p go')]
+            self.assertEqual(full_run.inner_state(neon,pinned),'present')
+            self.assertEqual(full_run.inner_state(neon,pinned[:2]),'missing')
+            for cmd in ('/x/bin/agy-1.5.25','agy-2.0.1 -p x','/x/agy'):self.assertTrue(full_run.INNER['agy'].search(cmd),cmd)
+            for cmd in ('python3 /x/tools/agy-local.py -p go','bash /x/neon/.agy-loop.sh','/x/agy-team/home'):
+                self.assertFalse(full_run.INNER['agy'].search(cmd),cmd)
             calls=[]
             st={'agents':{'neon':dict(neon,pane='p1',restarts=0,held=False)},'nudge_s':20}
             class P:
