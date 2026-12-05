@@ -418,6 +418,63 @@ class FullRunCodexClaude(unittest.TestCase):
             run_state.write(op/'full-env.json',{'POG_ISOLATED':'1'})
             with self.assertRaises(RuntimeError):full_run.start_client(op,dict(a,kind='claude',route='claude-b'),op)
 
+    def test_daily_window_decides_from_the_clock_and_state(self):
+        # (note-mt309-z20) one session a day 10:00-14:00 PST for every seat; a stop waits for room in a later window
+        import daily_run
+        from zoneinfo import ZoneInfo
+        tz=ZoneInfo('America/Los_Angeles');at=lambda h,m=0,d=7:__import__('datetime').datetime(2026,12,d,h,m,tzinfo=tz).timestamp()
+        st=lambda phase:{'phase':phase,'agents':{'g1':{},'g2':{}}}
+        room={'g1':'ok','g2':'ok'}
+        D=lambda s,d,now,hits={},rooms=room:daily_run.decide(s,d,now,'10:00-14:00',tz,hits,rooms)
+        self.assertEqual(D(st('running'),{},at(11)),('watch',))
+        self.assertEqual(D(st('running'),{},at(14,1)),('end',))
+        self.assertEqual(D(st('shifts-complete'),{},at(14,1)),('pause',))
+        self.assertEqual(D(st('shifts-complete'),{'paused':True},at(9,59))[0],'idle')
+        self.assertEqual(D(st('shifts-complete'),{'paused':True},at(10)),('start',240))
+        self.assertEqual(D(st('shifts-complete'),{'paused':True},at(13,0)),('start',60))
+        self.assertEqual(D(st('shifts-complete'),{'paused':True},at(13,40))[0],'idle')       # under 30 min left
+        self.assertEqual(D(st('session-stopped'),{'paused':True,'days':{'2026-12-07':{'end_why':'a seat reached its stop'}}},at(12))[0],'idle')
+        w=D(st('session-stopped'),{'paused':True,'days':{'2026-12-07':{}}},at(10,d=8),hits={'g2':{}},rooms={'g1':'ok'})
+        self.assertEqual(w[0],'wait');self.assertIn('g2',w[1])
+        self.assertEqual(D(st('session-stopped'),{'paused':True,'days':{'2026-12-07':{}}},at(10,d=8)),('start',240))
+        self.assertEqual(D(st('stopped'),{},at(11))[0],'idle')
+
+    def test_daily_step_starts_ends_and_pauses(self):
+        import daily_run
+        from zoneinfo import ZoneInfo
+        tz=ZoneInfo('America/Los_Angeles');at=lambda h,m=0:__import__('datetime').datetime(2026,12,7,h,m,tzinfo=tz).timestamp()
+        calls=[]
+        with tempfile.TemporaryDirectory() as d:
+            op=Path(d)
+            run_state.write(op/'full-run.json',{'phase':'shifts-complete','max_shifts':1,'agents':{'g1':{'name':'g1','shift':1,'folder':d},'g2':{'name':'g2','shift':1,'folder':d}}})
+            run_state.write(op/'daily.json',{'paused':True})
+            def change(op_,state,names,minutes,reason):
+                calls.append(('change',tuple(names),minutes))
+                for n in names:state['agents'][n]['shift']+=1
+            with patch.object(daily_run,'op_dir',lambda r:op),patch.object(daily_run,'pinned',lambda:None),\
+                 patch.object(daily_run,'rooms_for',lambda s,n:({}, {'g1':1,'g2':1})),patch.object(full_run,'change',change),\
+                 patch.object(full_run,'indexes',lambda *x:None),patch.object(full_run,'pause_world',lambda p=True:calls.append(('pause',p))),\
+                 patch.object(full_run,'stop_client',lambda a:calls.append(('stop',a['name']))),\
+                 patch.object(daily_run,'watcher_alive',lambda r:False),patch.object(daily_run,'start_watcher',lambda o,r:calls.append(('watcher',))),\
+                 patch.object(daily_run,'alert',lambda *x:None):
+                self.assertEqual(daily_run.step('r','10:00-14:00',tz,True,now=at(10)),('start',240))
+                st=run_state.read(op/'full-run.json');self.assertEqual((st['phase'],st['max_shifts'],st['session_rule']),('running',2,True))
+                self.assertEqual(calls,[('change',('g1','g2'),240),('watcher',),('pause',False)])
+                calls.clear();self.assertEqual(daily_run.step('r','10:00-14:00',tz,True,now=at(14,2)),('end',))
+                self.assertEqual(calls,[('stop','g1'),('stop','g2'),('pause',True)])
+                self.assertEqual(run_state.read(op/'daily.json')['days']['2026-12-07']['end_why'],'ended at the window')
+                self.assertEqual(daily_run.step('r','10:00-14:00',tz,True,now=at(14,3))[0],'idle')
+
+    def test_session_rule_stops_every_seat_and_pauses(self):
+        calls=[]
+        state={'phase':'running','agents':{'g1':{'name':'g1'},'g2':{'name':'g2'}}}
+        with tempfile.TemporaryDirectory() as d,patch.object(full_run,'stop_client',lambda a:calls.append(('stop',a['name']))),\
+             patch.object(full_run,'pause_world',lambda p=True:calls.append(('pause',p))),patch.object(full_run,'alert',lambda *x:None):
+            full_run.session_stop(Path(d),state,{'g2':{'reset':123.0}},100.0)
+        self.assertEqual(state['phase'],'session-stopped');self.assertEqual(state['session_stop']['until'],123.0)
+        self.assertTrue(all(a['held'] and a['completed'] and a['hold_reason']=='session' for a in state['agents'].values()))
+        self.assertEqual(calls,[('stop','g1'),('stop','g2'),('pause',True)])
+
     def test_quiet_watch_beats_alerts_once_and_resumes_when_clients_are_up(self):
         # (note-mt309-z17) the heartbeat each pass; a quiet pause alerts once; resume only with every unheld client live
         calls,alerts=[],[]
