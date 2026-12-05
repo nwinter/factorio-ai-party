@@ -90,6 +90,12 @@ class Planning(unittest.TestCase):
         self.assertIn("first['max_shifts'] in (0,1)",src)
         self.assertIn("first=read(op/'full-run.json');first['max_shifts']=1",src)
 
+    def test_disk_check_reads_df(self):
+        import disk_check
+        out="Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk3s5 1662000000 800000000 837000000 49% /System/Volumes/Data\nmap auto_home 0 0 0 100% /System/Volumes/Data/home\n/dev/disk4s2 291800000 106500000 185300000 37% /Volumes/BOOT CAMP\n"
+        rows=disk_check.df_lines(out)
+        self.assertEqual(sorted(rows),['/System/Volumes/Data','/Volumes/BOOT CAMP']);self.assertEqual(rows['/System/Volumes/Data']['free_gb'],798.2)
+
     def test_natural_map_fairness(self):
         # (note-mt309-z16) the public map's seed search: hard bounds pick the seed, the build evens the rest
         def start(iron=200000,near=60,water=800,nest=300,n4=3,cliffs=10):
