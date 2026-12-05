@@ -38,6 +38,20 @@ if [ $dry = 1 ]; then
   exit 0
 fi
 
+# (mt309 note-mt309-z16) obs.py reaches OBS through an SSH tunnel on 127.0.0.1:4455, which no service keeps open now:
+# after a pogwin restart the box reported OBS up in 12 s while this check said "Connection refused" for 90 s. With
+# nothing listening there (and the real obs.py in use), a tunnel is opened for this run and closed at its end.
+tunnel=""
+if [ -z "${POG_OR_OBS:-}" ] && ! nc -z 127.0.0.1 4455 2>/dev/null; then
+  # its own connection, not the shared master (ControlMaster): a forward added to the master outlives this script
+  ssh -o ControlMaster=no -o ControlPath=none -o BatchMode=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=10 -N \
+    -L 127.0.0.1:4455:127.0.0.1:4455 "${POG_OR_BOX:-pogwin}" </dev/null >/dev/null 2>&1 &
+  tunnel=$!
+  trap '[ -n "$tunnel" ] && kill "$tunnel" 2>/dev/null' EXIT
+  sleep 2
+  say "tunnel 127.0.0.1:4455 -> ${POG_OR_BOX:-pogwin}:4455 opened for this run (pid $tunnel)"
+fi
+
 # 1. Outputs off first: OBS asks before exiting with outputs active, and a clean exit saves the recording.
 for cmd in stream-stop stop replay-stop; do
   out=$("${obs[@]}" "$cmd" 2>&1); rc=$?

@@ -272,8 +272,22 @@ class CodexHome(unittest.TestCase):
             self.assertIn(gem, prof); self.assertGreater(prof.index(gem), prof.index(str(team.resolve())))
             self.assertIn('(global-name "com.apple.SecurityServer")', prof)
             self.assertIn('(deny process-exec (literal "/usr/bin/open"))', prof)
+            # (note-mt309-z16) go-keyring runs /usr/bin/security, which put a keychain dialog on the owner's screen
+            self.assertIn('(deny process-exec (literal "/usr/bin/security"))', prof)
             plain = m.profile(home/'tree', home, None, None, None, True)
             self.assertNotIn(gem, plain); self.assertNotIn('com.apple.SecurityServer', plain)
+            self.assertNotIn('/usr/bin/security', plain)
+            # (note-mt309-z16) a marker naming a root a restart removed gets a new root, and the marker is rewritten
+            folder = home/'work'; folder.mkdir()
+            (folder/'.native-root').write_text('/private/tmp/pg-gone-after-restart\n')
+            env = m.native_environment({'PATH': '/usr/bin:/bin'}, folder, home)
+            native = Path((folder/'.native-root').read_text().strip())
+            try:
+                self.assertTrue(native.is_dir() and native.name.startswith('pg-') and native.name != 'pg-gone-after-restart')
+                self.assertEqual(env['TMPDIR'], str(native) + '/')
+                self.assertEqual(m.native_environment({'PATH': '/usr/bin:/bin'}, folder, home)['TMPDIR'], str(native) + '/')
+            finally:
+                import shutil; shutil.rmtree(native, ignore_errors=True)
         old = os.environ.get('POG_AGY_HOME')
         try:
             os.environ.pop('POG_AGY_HOME', None); self.assertIsNone(m.agy_home())

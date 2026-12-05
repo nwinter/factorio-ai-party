@@ -187,14 +187,24 @@ def supervise(op, run):
         tunnel = subprocess.Popen(tunnel_args)
         children.append(tunnel)
         obs = OBS(port=4458)
-        for _ in range(40):
-            if tunnel.poll() is not None or stop.is_set():
-                raise RuntimeError('tunnel failed or startup cancelled')
-            try:
-                obs.call('GetVersion')
-                break
-            except Exception:
-                stop.wait(.5)
+        def answers(tries):
+            for _ in range(tries):
+                if tunnel.poll() is not None or stop.is_set():
+                    raise RuntimeError('tunnel failed or startup cancelled')
+                try:
+                    obs.call('GetVersion')
+                    return True
+                except Exception:
+                    stop.wait(.5)
+            return False
+        # (mt309 note-mt309-z16) OBS does not start at pogwin's logon (rh1, and again after the Dec 4 restart): when it
+        # does not answer, start it once through its scheduled task (tools/obs-restart.sh), then wait for it again
+        if not answers(40):
+            print('OBS does not answer: starting it (tools/obs-restart.sh)', flush=True)
+            r = subprocess.run([str(ROOT/'tools/obs-restart.sh')], cwd=ROOT, capture_output=True, text=True, timeout=300)
+            print((r.stdout + r.stderr)[-600:], flush=True)
+            if not answers(120):
+                raise RuntimeError('OBS does not answer after obs-restart.sh')
         if obs.call('GetStreamStatus')['outputActive']:
             raise RuntimeError('OBS is streaming; staging refused')
         checked(powershell(f"if (!(Test-Path -LiteralPath '{MUSIC_FILE}' -PathType Leaf)) {{ throw 'stream music bed is missing' }}"), capture_output=True)

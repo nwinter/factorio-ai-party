@@ -30,7 +30,7 @@ ENV_KEYS=('PATH','HOME','USER','LOGNAME','SHELL','TMPDIR','LANG','TZ','HERDR_WOR
           'IMAC_HOST','IMAC_PYTHON',
           'MT_DIR','MT_FACTORIO_APP','MT_EXPECT_VERSION','MT_RCON_PORT','MT_GAME_PORT','MT_MODS_FILE',
           'POG_KB','POG_FACTORIO_VERSION','POG_SPACE_AGE','POG_BROKER','POG_TIME_MODE','POG_ENEMIES','POG_SEED',
-          'POG_TEAM_LINE','POG_GOAL','POG_MAP_TEXT','POG_IDENTITY_BRIEF','POG_OPENING_BRIEF','POG_QUOTA_LIMITS','POG_QUOTA_LIMIT_PCT',
+          'POG_TEAM_LINE','POG_GOAL','POG_MAP_TEXT','POG_IDENTITY_BRIEF','POG_OPENING_BRIEF','POG_QUOTA_LIMITS','POG_QUOTA_LIMIT_PCT','POG_AGY_HOMES',
           'POG_WEB_BLOCK','POG_DENY_READ','POG_READ_SCOPE','POG_SHELL_NET','POG_FULL_TOOLS',
           'POG_ISOLATED','POG_IDLE_NUDGE','POG_PANE_WATCH','POG_WORLD_RUNNING','POG_CLAIM_OWNER',
           'POG_OPERATOR_WAKE','POG_CONTINUOUS','POG_PANE_PROMPT')
@@ -182,6 +182,9 @@ def start_client(op,a,carry):
     env.update(POG_PROXY=proxies[a['name']],POG_TEAM=str(folder/'team.txt'),POG_NO_WAIT='1',POG_TAB='',
                POG_WS=a['name'],POG_BOT=a['name'],POG_MODEL=f"{a['label']} ({a['harness']})",POG_ROUTE=a['route'],
                POG_RESUME=carry.name,POG_RESUME_DIR=str(carry),POG_WORLD_RUNNING='1',POG_PANE_WATCH='1',POG_CONTINUOUS='1')
+    # (note-mt309-z16) a relaunched agy seat keeps its team's own home, as start-mt.sh gave it
+    homes=dict(p.split('=',1) for p in env.get('POG_AGY_HOMES','').split() if '=' in p)
+    env['POG_AGY_HOME']=homes.get(a.get('team',''),'') if a['kind']=='agy' else ''
     # Prompt is shared only within this pair; both fresh and resumed readers get the same accurate facts.
     (folder/'prompt.md').write_text('Read AGENTS.md. Continue from your own notes.md in the same running world. '
                                    'Keep your chosen identity. Check current status and coordinate with your teammate. '

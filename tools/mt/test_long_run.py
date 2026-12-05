@@ -418,6 +418,22 @@ class FullRunCodexClaude(unittest.TestCase):
             run_state.write(op/'full-env.json',{'POG_ISOLATED':'1'})
             with self.assertRaises(RuntimeError):full_run.start_client(op,dict(a,kind='claude',route='claude-b'),op)
 
+    def test_agy_relaunch_keeps_its_team_home(self):
+        # (note-mt309-z16) start-mt.sh gives green's agy seat its signed-in home; a supervisor relaunch must too
+        with tempfile.TemporaryDirectory() as temp:
+            op=Path(temp);run_state.write(op/'full-env.json',{'POG_ISOLATED':'1','POG_AGY_HOMES':'green=/h/green yellow=/h/yellow'})
+            (op/'netgate.tsv').write_text('neon 18102\nastra 18101\n')
+            seen={}
+            def fake(cmd,env=None,cwd=None,timeout=None):
+                if str(cmd[0]).endswith('launch-agent.sh'):seen[cmd[3]]=env.get('POG_AGY_HOME')
+                return 'w1:p1 t1\n'
+            with patch.object(full_run,'command',side_effect=fake):
+                full_run.start_client(op,dict(name='neon',team='green',kind='agy',route='-',model='m',effort='-',label='L',harness='H',
+                                              deadline=10**10,folder=temp,tree=temp),op)
+                full_run.start_client(op,dict(name='astra',team='yellow',kind='codex',route='codex',model='m',effort='low',label='L',
+                                              harness='H',deadline=10**10,folder=temp,tree=temp),op)
+            self.assertEqual(seen,{'neon':'/h/green','astra':''})
+
     def test_restore_fingerprint_reads_the_runs_own_agents(self):
         reader=unittest.mock.Mock();reader.bots.return_value=[];reader.profiles.side_effect=lambda n:{'name':n}
         with patch.object(restore,'rcon',return_value=json.dumps(dict(tick=1,paused=True,forces={}))),patch.object(restore,'Reader',return_value=reader):

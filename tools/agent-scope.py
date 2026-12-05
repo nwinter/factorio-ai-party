@@ -73,6 +73,9 @@ def profile(root,home,proxy=None,native=None,codex=None,keychain=True,team_agy=N
             clauses.append(f'(deny file-read* file-write* (subpath {quote(str(d))}))')
         clauses.append('(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc")'
                        ' (global-name "com.apple.security.keychainsyncingoveridsproxy"))')
+        # (mt309 note-mt309-z16) No keychain tool either: a keychain request from this scope could only end in a
+        # system dialog on the desktop. Refused here, it fails at once and the client keeps its login in its file.
+        clauses.append('(deny process-exec (literal "/usr/bin/security"))')
     if native:
         clauses.append(f'(deny file-read-data file-write* (require-all (subpath "/private/tmp") (require-not (literal "/private/tmp")) (require-not (subpath {quote(str(native))}))))')
     # Shared native transcripts and session indexes contain old project paths.
@@ -123,8 +126,9 @@ def native_environment(env,folder,home,muse=False,codex=None):
     # Call native binaries, not the owner's session-registry wrappers.
     env['PATH']=str(home/'.local/bin')+':'+env.get('PATH','/usr/bin:/bin')
     marker=folder/'.native-root'
-    if marker.exists():native=Path(marker.read_text().strip()).resolve()
-    else:
+    native=Path(marker.read_text().strip()).resolve() if marker.exists() else None
+    # (mt309 note-mt309-z16) a restart empties /private/tmp: a marker naming a root that is gone gets a new one
+    if native is None or not (native.parent==Path('/private/tmp') and native.name.startswith('pg-') and native.is_dir()):
         native=Path(tempfile.mkdtemp(prefix='pg-',dir='/private/tmp')).resolve()
         marker.write_text(str(native)+'\n')
     assert native.parent==Path('/private/tmp') and native.name.startswith('pg-') and native.is_dir()

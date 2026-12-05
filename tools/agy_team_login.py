@@ -170,19 +170,25 @@ def start(a):
     return 0 if before == after else 1
 
 
+TOKEN_FILES = ('antigravity-oauth-token', 'secrets.json')
+
+
 def check(a):
     home, work = tree(Path(a.team_home), new=False)
     before = owner_folders()
-    secrets = [p for p in home.rglob('secrets.json') if p.is_file()]
+    # (mt309 note-mt309-z16) agy 1.5.x keeps its login in home/.gemini/antigravity-cli/antigravity-oauth-token
+    # (secrets.json was 1.5.14's file); names, sizes and modes only, never the contents
+    secrets = [p for n in TOKEN_FILES for p in home.rglob(n) if p.is_file()]
     checks = dict(secrets_file=dict(ok=bool(secrets), files=[dict(path=str(p.relative_to(home)), bytes=p.stat().st_size,
                                                                     mode=oct(p.stat().st_mode & 0o777)) for p in secrets]))
     gp, proxy = gate(work)
     try:
-        # the keychain probe: a lookup of any generic password at all (attributes only, output discarded) finds none
-        sh = script(work, '.agy-keychain.sh', 'security find-generic-password >/dev/null 2>&1; exit $?', proxy)
+        # the keychain probe: a lookup of any generic password at all (attributes only, output discarded). The scope
+        # refuses to run the tool (note-mt309-z16: exit 126); a scope without that rule must at least find none (44)
+        sh = script(work, '.agy-keychain.sh', '/usr/bin/security find-generic-password >/dev/null 2>&1; exit $?', proxy)
         cmd, env = scoped(home, work, proxy, sh)
         rc = subprocess.run(cmd, env=env, cwd=work, capture_output=True, timeout=60).returncode
-        checks['keychain_probe'] = dict(ok=rc == 44, exit=rc)
+        checks['keychain_probe'] = dict(ok=rc in (126, 44), exit=rc, refused=rc == 126)
         sh = script(work, '.agy-reply.sh', f"exec /Users/owner/.local/bin/agy -p '{PROMPT}' < /dev/null", proxy)
         cmd, env = scoped(home, work, proxy, sh)
         r = subprocess.run(cmd, env=env, cwd=work, capture_output=True, text=True, timeout=300)
