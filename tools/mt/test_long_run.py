@@ -533,6 +533,9 @@ class FullRunCodexClaude(unittest.TestCase):
              " 300.900 Info MainLoop.cpp:458: Saving progress: 50%\n 301.350 Info MainLoop.cpp:458: Saving progress: 100.000000%\n")
         self.assertEqual(autosave.stalls(log),[['mt.zip',0.057],['pubt1-auto-01.zip',1.25]])
         self.assertEqual(autosave.stalls(log,'pubt1'),[['pubt1-auto-01.zip',1.25]])
+        game=("1778.138 Info AppManager.cpp:424: Saving game as /x/data/saves/pubt1-auto-02\n"
+              "1778.306 Info AppManagerStates.cpp:2131: Saving finished\n")
+        self.assertEqual(autosave.stalls(game,'pubt1'),[['pubt1-auto-02.zip',0.168]])
 
     def test_session_rule_stops_every_seat_and_pauses(self):
         calls=[]

@@ -112,6 +112,9 @@ def verified(run, filename):
 
 SAVING = re.compile(r'^\s*([0-9.]+) Info MainLoop\.cpp:\d+: Saving map as (\S+)')
 PROGRESS = re.compile(r'^\s*([0-9.]+) Info MainLoop\.cpp:\d+: Saving progress: ([0-9.]+)%')
+# (pubt1) game.server_save logs this pair instead: "AppManager.cpp: Saving game as PATH" ... "Saving finished"
+SAVING_GAME = re.compile(r'^\s*([0-9.]+) Info AppManager\.cpp:\d+: Saving game as (\S+)')
+FINISHED = re.compile(r'^\s*([0-9.]+) Info AppManagerStates\.cpp:\d+: Saving finished')
 
 
 def stalls(text, run=None):
@@ -119,11 +122,14 @@ def stalls(text, run=None):
     macOS server saves on its main loop, so the world stops for that long). run: only that run's rotating saves."""
     out, cur = [], None
     for line in text.splitlines():
-        m = SAVING.match(line)
+        m = SAVING.match(line) or SAVING_GAME.match(line)
         if m:
-            cur = [m[2].rsplit('/', 1)[-1], float(m[1])]; continue
+            name = m[2].rsplit('/', 1)[-1]
+            cur = [name if name.endswith('.zip') else name + '.zip', float(m[1])]; continue
         m = PROGRESS.match(line)
-        if m and cur and float(m[2]) >= 100:
+        done = (m and float(m[2]) >= 100) or FINISHED.match(line)
+        m = m or FINISHED.match(line)
+        if done and cur:
             if run is None or cur[0].startswith(run + '-auto-'):
                 out.append([cur[0], round(float(m[1]) - cur[1], 3)])
             cur = None
