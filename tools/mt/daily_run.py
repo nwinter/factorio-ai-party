@@ -209,7 +209,8 @@ def announce_day(op, daily, day, window, kind, until=None):
     when = time.strftime('%a %b %-d', time.localtime(until)) if until else 'later this week'
     text = LINES[kind].format(start=start, end=end, when=when)
     session = read(op/'public-session.json', {}) or {}
-    if session.get('phase') != 'live':
+    # a public broadcast only: an unlisted test's live session posts nothing to the production site
+    if session.get('phase') != 'live' or session.get('privacy') != 'public':
         return False
     try:
         full_run.say(op, f'daily-{day}-{kind}', text); d[key] = time.time(); return True
