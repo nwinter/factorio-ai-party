@@ -90,6 +90,31 @@ class Planning(unittest.TestCase):
         self.assertIn("first['max_shifts'] in (0,1)",src)
         self.assertIn("first=read(op/'full-run.json');first['max_shifts']=1",src)
 
+    def test_disk_check_reads_df(self):
+        import disk_check
+        out="Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk3s5 1662000000 800000000 837000000 49% /System/Volumes/Data\nmap auto_home 0 0 0 100% /System/Volumes/Data/home\n/dev/disk4s2 291800000 106500000 185300000 37% /Volumes/BOOT CAMP\n"
+        rows=disk_check.df_lines(out)
+        self.assertEqual(sorted(rows),['/System/Volumes/Data','/Volumes/BOOT CAMP']);self.assertEqual(rows['/System/Volumes/Data']['free_gb'],798.2)
+
+    def test_natural_map_fairness(self):
+        # (note-mt309-z16) the public map's seed search: hard bounds pick the seed, the build evens the rest
+        def start(iron=200000,near=60,water=800,nest=300,n4=3,cliffs=10):
+            ore=lambda a,n:dict(near=n,tiles150=100,amount150=a)
+            return {'iron-ore':ore(iron,near),'copper-ore':ore(180000,70),'coal':ore(150000,80),'stone':ore(90000,90),
+                    'uranium-ore':dict(tiles150=0,amount150=0),'water100':water,'cliffs150':cliffs,'nest_near':nest,'nests400':n4}
+        spawns=[(173.5,300.5),(-345.5,0.5),(173.5,-299.5)]
+        oil=[(0,0),(700,700),(-900,0),(700,-700)]            # one in the middle (cleared), one far beyond each start
+        ok,why,worst,near,adj=mt_map.natural_verdict([start(),start(),start()],oil,spawns,554)
+        self.assertTrue(ok,why);self.assertEqual(adj,[])
+        ok,why,_,_,adj=mt_map.natural_verdict([start(),start(iron=150000),start(nest=180,n4=9)],oil,spawns,554)
+        self.assertTrue(ok,why);self.assertTrue(any('iron-ore' in x for x in adj) and any('within 250' in x for x in adj) and any('within 400' in x for x in adj))
+        ok,why,_,_,adj=mt_map.natural_verdict([start(),start(iron=50000),start(water=50)],oil,spawns,554)
+        self.assertTrue(any('water' in w for w in why) and any('iron-ore: amounts' in x for x in adj))
+        ok,why,_,_,_=mt_map.natural_verdict([start(),start(near=140),start()],oil,spawns,554)
+        self.assertTrue(any('iron-ore nearest' in w for w in why))
+        ok,why,_,_,adj=mt_map.natural_verdict([start(),start(),start()],[(0,0)],spawns,554)
+        self.assertTrue(ok and any('other oil: none' in x for x in adj))
+
     def test_quota_never_treats_unknown_or_other_profile_as_room(self):
         b=dict(generated_at=1000,profiles=[dict(command='codex',windows=[dict(duration_minutes=10080,percent=99)]),
             dict(command='codex-b',observed_at=1000,windows=[dict(duration_minutes=10080,percent=71)])])

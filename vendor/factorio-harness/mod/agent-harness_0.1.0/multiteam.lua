@@ -1275,5 +1275,70 @@ return function(api)
   end)()
   -- mt_power: what the block has removed (operator only; no agent reply carries it)
   function M.operator.mt_power(a) return M.power.read() end
+  -- (mt309 note-mt309-z17) The world pauses itself when the run's controller goes quiet (no mt_heartbeat) or every
+  -- player does (no bot request), for QUIET_TICKS of game time, so no team loses ground to biters while chonk is down
+  -- (a crash, a power cut, FileVault's unlock screen). It is armed by the first heartbeat. It resumes only a pause it
+  -- made, and only when the controller is back and a player has made a request since the pause (no flapping during a
+  -- provider outage); mt_quiet {resume=true} does it, and the supervisor calls that once its clients are up.
+  M.quiet = (function()
+    local Q = {}
+    local QUIET_TICKS = 5 * 3600
+    local function qs()
+      local s = st()
+      s.quiet = s.quiet or {requests=0}
+      return s.quiet
+    end
+    function Q.heartbeat()
+      local q = qs()
+      q.heartbeat = game.tick
+      q.beats = (q.beats or 0) + 1
+      if q.paused and not q.back_tick then q.back_tick = game.tick end
+      return Q.read()
+    end
+    function Q.on_request()
+      local q = qs()
+      q.requests = q.requests + 1
+      q.last_request = game.tick
+    end
+    function Q.tick(tick)
+      local q = qs()
+      if not q.heartbeat or q.paused or game.tick_paused then return end
+      local controller = tick - q.heartbeat >= QUIET_TICKS
+      local players = tick - (q.last_request or q.heartbeat) >= QUIET_TICKS
+      if controller or players then
+        game.tick_paused = true
+        q.paused = {tick=tick, why=controller and 'controller' or 'players', requests=q.requests}
+        q.back_tick = nil
+        q.pauses = (q.pauses or 0) + 1
+        log('agent-harness: world paused: the ' .. q.paused.why .. ' went quiet for ' .. QUIET_TICKS .. ' ticks')
+      end
+    end
+    function Q.resume()
+      local q = qs()
+      if not q.paused then return {resumed=false, why='no quiet pause'} end
+      local back = q.heartbeat and q.heartbeat >= q.paused.tick and q.back_tick ~= nil
+      local active = q.requests > q.paused.requests
+      if not (back and active) then
+        return {resumed=false, why=(not back and 'the controller has not been heard since the pause' or 'no player request since the pause')}
+      end
+      game.tick_paused = false
+      q.last = {paused=q.paused, resumed=game.tick}
+      q.paused = nil
+      q.last_request = game.tick
+      q.heartbeat = game.tick
+      return {resumed=true}
+    end
+    function Q.read()
+      local q = qs()
+      return {armed=q.heartbeat ~= nil, heartbeat=q.heartbeat, last_request=q.last_request, requests=q.requests, paused=q.paused,
+        pauses=q.pauses or 0, last=q.last, quiet_ticks=QUIET_TICKS, tick=game.tick, world_paused=game.tick_paused}
+    end
+    return Q
+  end)()
+  function M.operator.mt_heartbeat(a) return M.quiet.heartbeat() end
+  function M.operator.mt_quiet(a)
+    if a and a.resume then return M.quiet.resume() end
+    return M.quiet.read()
+  end
   return M
 end

@@ -384,7 +384,14 @@ for t in $teams; do
   while IFS=$'\t' read -r name kind route model effort label harness; do
     [ -z "$name" ] || [[ $name == \#* ]] && continue
     wanted=$((wanted + 1))
-    if out=$(POG_PROXY="$(proxy_of "$name")" POG_TEAM="$td/team.txt" POG_NO_WAIT=1 POG_TAB="$tab" POG_WS="$name" POG_BOT="$name" \
+    # (mt309 note-mt309-z16) POG_AGY_HOMES="green=/Users/owner/.pog-agy/green": that team's agy seat runs on its own
+    # signed-in agy home (tools/agent-scope.py: no keychain in its scope); every other seat gets none
+    agy_home=""
+    if [ "$kind" = agy ]; then for pair in ${POG_AGY_HOMES:-}; do [ "${pair%%=*}" = "$t" ] && agy_home=${pair#*=}; done; fi
+    if [ -n "$agy_home" ] && [ ! -d "$agy_home/home" ]; then
+      log "$t agent $name: POG_AGY_HOMES names $agy_home, which has no home/ (sign it in with tools/agy_team_login.py)"; agy_home=""
+    fi
+    if out=$(POG_AGY_HOME="$agy_home" POG_PROXY="$(proxy_of "$name")" POG_TEAM="$td/team.txt" POG_NO_WAIT=1 POG_TAB="$tab" POG_WS="$name" POG_BOT="$name" \
           POG_MODEL="$label ($harness)" POG_ROUTE="$route" "$tree/tools/launch-agent.sh" "$run" "$world" "$name" "$minutes" "$kind" "$model" "$effort" \
           2> >(tee "$op/launch-$t-$name.err" >&2)); then
       # (s1cx) the last line names the pane and tab; anything else there (a helper's JSON, mt309 s1cx) once became a

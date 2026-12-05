@@ -19707,6 +19707,8 @@ M.CONTROL_READS={drill_sites=true,agriculture=true,chat=true,describe=true,obser
   bottleneck=true,profiles=true,cameras=true,players=true,votes=true,votes_pending=true,research_done=true}
 function M.dispatch_inner(request)
   M.carry.carry()
+  -- (mt309 note-mt309-z17) a bot's request tells the quiet watch the players are there (multiteam.lua)
+  if request.bot~=nil then local mt=state().mt; if mt and mt.teams then pcall(M.multiteam.quiet.on_request) end end
   -- Operator tools (RCON, never fh) read and answer the board as `operator`
   -- without a player. A failure must stop nobody (the bootstrap stops player 1).
   if request.operator==true then
@@ -22102,6 +22104,8 @@ function M.tick_body(event)
   do local mt=state().mt; if mt and mt.pacts then pcall(M.timed,'pacts.tick',M.pacts.tick,event.tick) end end
   -- (mt301) edge arrivals each second; milestones, wipes and the deadline each check_s (multiteam.lua)
   if event.tick%60==47 then local mt=state().mt; if mt and mt.teams then pcall(M.timed,'mtgame.tick',M.multiteam.game.tick,event.tick) end end
+  -- (mt309 note-mt309-z17) the world pauses itself when the controller or every player goes quiet (multiteam.lua)
+  if event.tick%60==53 then local mt=state().mt; if mt and mt.teams then pcall(M.timed,'mtquiet.tick',M.multiteam.quiet.tick,event.tick) end end
   -- (mt309 note-mt309-z12) a removed pole's area the tick after (the game rewires its neighbours), and the pole sweep
   do local mt=state().mt; if mt and mt.teams then
     local ok,err=pcall(M.timed,'mtpower.tick',M.multiteam.power.tick,event.tick)

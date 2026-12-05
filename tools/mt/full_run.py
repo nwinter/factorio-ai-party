@@ -30,7 +30,7 @@ ENV_KEYS=('PATH','HOME','USER','LOGNAME','SHELL','TMPDIR','LANG','TZ','HERDR_WOR
           'IMAC_HOST','IMAC_PYTHON',
           'MT_DIR','MT_FACTORIO_APP','MT_EXPECT_VERSION','MT_RCON_PORT','MT_GAME_PORT','MT_MODS_FILE',
           'POG_KB','POG_FACTORIO_VERSION','POG_SPACE_AGE','POG_BROKER','POG_TIME_MODE','POG_ENEMIES','POG_SEED',
-          'POG_TEAM_LINE','POG_GOAL','POG_MAP_TEXT','POG_IDENTITY_BRIEF','POG_OPENING_BRIEF','POG_QUOTA_LIMITS','POG_QUOTA_LIMIT_PCT',
+          'POG_TEAM_LINE','POG_GOAL','POG_MAP_TEXT','POG_IDENTITY_BRIEF','POG_OPENING_BRIEF','POG_QUOTA_LIMITS','POG_QUOTA_LIMIT_PCT','POG_AGY_HOMES',
           'POG_WEB_BLOCK','POG_DENY_READ','POG_READ_SCOPE','POG_SHELL_NET','POG_FULL_TOOLS',
           'POG_ISOLATED','POG_IDLE_NUDGE','POG_PANE_WATCH','POG_WORLD_RUNNING','POG_CLAIM_OWNER',
           'POG_OPERATOR_WAKE','POG_CONTINUOUS','POG_PANE_PROMPT')
@@ -182,6 +182,9 @@ def start_client(op,a,carry):
     env.update(POG_PROXY=proxies[a['name']],POG_TEAM=str(folder/'team.txt'),POG_NO_WAIT='1',POG_TAB='',
                POG_WS=a['name'],POG_BOT=a['name'],POG_MODEL=f"{a['label']} ({a['harness']})",POG_ROUTE=a['route'],
                POG_RESUME=carry.name,POG_RESUME_DIR=str(carry),POG_WORLD_RUNNING='1',POG_PANE_WATCH='1',POG_CONTINUOUS='1')
+    # (note-mt309-z16) a relaunched agy seat keeps its team's own home, as start-mt.sh gave it
+    homes=dict(p.split('=',1) for p in env.get('POG_AGY_HOMES','').split() if '=' in p)
+    env['POG_AGY_HOME']=homes.get(a.get('team',''),'') if a['kind']=='agy' else ''
     # Prompt is shared only within this pair; both fresh and resumed readers get the same accurate facts.
     (folder/'prompt.md').write_text('Read AGENTS.md. Continue from your own notes.md in the same running world. '
                                    'Keep your chosen identity. Check current status and coordinate with your teammate. '
@@ -251,6 +254,31 @@ def quota(brief,team_file,now):
     brief=dict(brief,profiles=[p for p in brief.get('profiles',[])
         if 0<=now-float(p.get('observed_at') or brief['generated_at'])<=900])
     return quota_check.at_limit(brief,str(team_file),now),quota_check.room(brief,str(team_file),now)
+
+def operator_call(action,args=None):
+    from map_probe import call
+    return call(action,args or {})
+
+
+def quiet_watch(op,state):
+    """(mt309 note-mt309-z17) The heartbeat that keeps the world running (multiteam.lua's quiet watch), and its resume:
+    when the controller (this watch) or every player went quiet for 5 minutes of game time the world paused itself; it
+    resumes here once every seat not held has a live client again (the harness also waits for a player request)."""
+    q=operator_call('mt_heartbeat')
+    p=q.get('paused')
+    if not p:
+        state.pop('quiet_alert',None);return None
+    if state.get('quiet_alert')!=p.get('tick'):
+        state['quiet_alert']=p.get('tick')
+        alert(op,'world-paused-quiet',f"the {p.get('why')} went quiet: the world paused itself at tick {p.get('tick')}")
+    live=[a for a in state['agents'].values() if not a.get('held')]
+    if live and all(live_client(a) for a in live):
+        r=operator_call('mt_quiet',{'resume':True})
+        if r.get('resumed'):
+            alert(op,'world-resumed',f"resumed after the {p.get('why')} pause (tick {p.get('tick')})");state.pop('quiet_alert',None)
+        return r
+    return None
+
 
 def retry_delay(restarts):return min(1800,60*2**min(restarts,5))
 
@@ -414,6 +442,10 @@ def watch(run):
                         for a in state['agents'].values():
                             if now<a['deadline']:watch_agent(op,state,a,now,panes,hits,rooms)
                         if os.environ.get('POG_IDLE_NUDGE','1')=='1':nudge(op,state,now)
+                        # inside the lock and before the write: the pause's alert mark is kept in full-run.json
+                        try:quiet_watch(op,state);state.pop('quiet_error',None)
+                        except Exception as e:
+                            if state.get('quiet_error')!=str(e)[:200]:state['quiet_error']=str(e)[:200];alert(op,'quiet-watch-error',e)
                     state['heartbeat']=time.time();indexes(op,state);write(op/'full-run.json',state)
                 # Outside the mutation lock: reading transcripts never holds up an operator shift.
                 searches(op,state,force=state['phase']=='shifts-complete')
