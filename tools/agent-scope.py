@@ -167,8 +167,9 @@ def main():
     env=native_environment(environment(os.environ),Path(command[0]).parent,Path.home(),muse='.muse' in name,codex=codex)
     if agy:
         (agy/'home').mkdir(exist_ok=True,mode=0o700)    # agy's ~/.gemini resolves inside the team home
+        # (pubt1) POG_AGY_BIN: agy-local.py otherwise looks for the binary under HOME, which is now the team home
         env.update(HOME=str(agy/'home'),ANTIGRAVITY_APP_DATA_DIR=str(agy/'app'),ANTIGRAVITY_GEMINI_DIR=str(agy/'home/.gemini'),
-                   AGY_CLI_DISABLE_AUTO_UPDATE='1')
+                   AGY_CLI_DISABLE_AUTO_UPDATE='1',POG_AGY_BIN=str(Path.home()/'.local/bin/agy'))
     policy=Path(command[0]).parent/'.scope.sb'
     keychain=any(k in name for k in ('.agy','.muse')) and not agy   # their own logins need it (note-mt309-i)
     policy.write_text(profile(root,Path.home(),proxy,Path(env['XDG_DATA_HOME']).parent,codex,keychain,agy,

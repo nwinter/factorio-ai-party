@@ -326,6 +326,8 @@ def native_idle(a,screen,now):
                 and update.get('stop_reason')=='end_turn' and a['started']<=row['timestamp']<=now-a.get('nudge_s',120))
     except (OSError,ValueError,KeyError,IndexError,TypeError):return False
 
+EARLY_S=900
+
 def codex_idle(a,screen,now,home=None):
     """(s1cx3) A scoped Codex pane reads unknown to Herdr, so a finished turn waited for the 600 s silence rule
     (Astra: 10 min at game 9m). Idle when the arm's newest rollout in the POG Codex home ends its last turn with
@@ -336,7 +338,9 @@ def codex_idle(a,screen,now,home=None):
     try:
         mine=[]
         for path in (home/'sessions').rglob('rollout-*.jsonl'):
-            if path.stat().st_mtime<a['started']:continue
+            # (pubt1) the workspace path names the run; a turn may end before full_run registers the seat (a paused
+            # start: the clients run before init), so EARLY_S before a['started'] counts too
+            if path.stat().st_mtime<a['started']-EARLY_S:continue
             with path.open('rb') as f:
                 if ws in f.read(16384):mine.append(path)
         if not mine:return False
@@ -347,7 +351,7 @@ def codex_idle(a,screen,now,home=None):
         turns=[r for r in rows if r.get('type')=='event_msg' and r.get('payload',{}).get('type') in ('task_started','task_complete')]
         if not turns or turns[-1]['payload']['type']!='task_complete':return False
         done=datetime.datetime.fromisoformat(turns[-1]['timestamp'].replace('Z','+00:00')).timestamp()
-        return a['started']<=done<=now-a.get('nudge_s',120)
+        return a['started']-EARLY_S<=done<=now-a.get('nudge_s',120)
     except (OSError,ValueError,KeyError,IndexError,TypeError):return False
 
 def due_agents(state,now,rooms):
