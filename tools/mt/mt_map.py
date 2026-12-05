@@ -824,8 +824,9 @@ def cmd_natural_build(a):
     """(note-mt309-z20) The public test map on a chosen natural seed: the seed's map (natural-search made it on the iMac)
     started, forces and spawns set, chunks made out to OIL_R, measured, LUA_BUILD (nests within 250, whole oil fields
     within the clear radius, whole uranium patches within 300, each start's ore patches within 150 scaled to the middle
-    start's amount, one shared field of 8 wells at the centre), measured again, judged, saved as DIR/natural/SEED/
-    test-map.zip, and the server stopped."""
+    start's amount, one shared field of 8 wells at the centre), measured again, judged, one setup player joined into
+    each force (cmd_join: start-mt.sh's full mode needs them), saved as DIR/natural/SEED/test-map.zip, and the server
+    stopped."""
     assert a.seeds and len(a.seeds) == 1, "natural-build takes one --seeds SEED"
     seed = a.seeds[0]
     sh = os.path.join(HERE, "imac_mt.sh")
@@ -864,12 +865,20 @@ def cmd_natural_build(a):
         sc = shared.get("centre")
         other = [p for p in after["oil"] if not sc or math.dist(p, (sc["x"], sc["y"])) > 40]
         nearest_other = [round(min((math.dist(p, sp) for p in other), default=0)) or None for sp in spawns]
+        # (pubt1) start-mt.sh's full mode needs one setup player per force: the joins (cmd_join) on this running world
+        json.dump(lay, open(os.path.join(out_dir, "layout.json"), "w"), indent=1)
+        import copy as _copy
+        ja = _copy.copy(a); ja.dir = out_dir; ja.team = None; ja.keep = False
+        cmd_join(ja)
+        joined = json.loads(op.lua('/silent-command local o={} for _,n in ipairs{' + ','.join(json.dumps(t["name"]) for t in lay["teams"]) +
+                                   '} do o[n]=#game.forces[n].players end rcon.print(helpers.table_to_json(o))'))
+        assert all(v >= 1 for v in joined.values()), f"setup players missing: {joined}"
         save = f"pub-test-{seed}"
         op.lua(f'/silent-command game.server_save("{save}") rcon.print("saved")')
         time.sleep(5)
         ssh(a.client_host, f"ls -la '{a.mt_dir}/data/saves/{save}.zip'")
         subprocess.run(["scp", "-q", f"{a.client_host}:{a.mt_dir}/data/saves/{save}.zip", os.path.join(out_dir, "test-map.zip")], check=True)
-        row = dict(seed=seed, factors=factors, built=built, build_s=took, verdict_ok=ok, why=why, adjust_left=adjust,
+        row = dict(seed=seed, factors=factors, built=built, build_s=took, verdict_ok=ok, why=why, adjust_left=adjust, setup_players=joined,
                    acceptance=accept or "pass", open64=open64, shared_oil_distance=shared_d, nearest_other_oil=nearest_other,
                    before=before["starts"], after=after["starts"], save=os.path.join(out_dir, "test-map.zip"))
         json.dump(row, open(os.path.join(out_dir, "build.json"), "w"), indent=1)

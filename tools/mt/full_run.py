@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 
 from run_state import ROOT, alert, command, lock, op_dir, pinned, read, write
 from team_views import Reader
@@ -30,7 +31,7 @@ ENV_KEYS=('PATH','HOME','USER','LOGNAME','SHELL','TMPDIR','LANG','TZ','HERDR_WOR
           'IMAC_HOST','IMAC_PYTHON',
           'MT_DIR','MT_FACTORIO_APP','MT_EXPECT_VERSION','MT_RCON_PORT','MT_GAME_PORT','MT_MODS_FILE',
           'POG_KB','POG_FACTORIO_VERSION','POG_SPACE_AGE','POG_BROKER','POG_TIME_MODE','POG_ENEMIES','POG_SEED',
-          'POG_TEAM_LINE','POG_GOAL','POG_MAP_TEXT','POG_IDENTITY_BRIEF','POG_OPENING_BRIEF','POG_QUOTA_LIMITS','POG_QUOTA_LIMIT_PCT','POG_AGY_HOMES',
+          'POG_TEAM_LINE','POG_GOAL','POG_MAP_TEXT','POG_IDENTITY_BRIEF','POG_OPENING_BRIEF','POG_QUOTA_LIMITS','POG_QUOTA_LIMIT_PCT','POG_AGY_HOMES','POG_AGY_BIN',
           'POG_WEB_BLOCK','POG_DENY_READ','POG_READ_SCOPE','POG_SHELL_NET','POG_FULL_TOOLS',
           'POG_ISOLATED','POG_IDLE_NUDGE','POG_PANE_WATCH','POG_WORLD_RUNNING','POG_CLAIM_OWNER',
           'POG_OPERATOR_WAKE','POG_CONTINUOUS','POG_PANE_PROMPT')
@@ -117,6 +118,59 @@ def live_client(a):
         args=command(['ps','-p',row['pid'],'-o','command='])
         return 'agent-watch-run.py' in args and str(folder) in shlex.split(args)
     except (KeyError,subprocess.SubprocessError):return False
+
+# (pubt1, operator 00:20) A live wrapper is not a live agent: agy's loop retries a failed agent every 30 s forever
+# (both Neon seats exited at launch and read live for 45 min). The agent's own process among the wrapper's descendants:
+INNER = {'agy': re.compile(r'(^|/)agy(\s|$)'), 'codex': re.compile(r'(^|/)codex(-[\w-]+)?(\s|$)'),
+         'claude': re.compile(r'(^|/)claude(\s|$)')}
+INNER_GRACE_S = 180      # missing this long: dead (a healthy agy's gap between runs is under 60 s)
+INNER_WAIT_S = 60        # a sleep this long or longer in the loop is a quota wait, not a retry after a failure
+
+
+def process_table():
+    out = command(['ps', '-axo', 'pid=,ppid=,command='], timeout=10)
+    rows = []
+    for line in out.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+            rows.append((int(parts[0]), int(parts[1]), parts[2] if len(parts) > 2 else ''))
+    return rows
+
+
+def inner_state(a, procs):
+    """'present' (the agent's process runs under the wrapper), 'waiting' (the loop sleeps INNER_WAIT_S or more: a quota
+    wait), 'missing', or None (no wrapper, or a kind without a pattern)."""
+    pattern = INNER.get(a.get('kind'))
+    row = read(Path(a['folder'])/a['name']/'.client-state.json', {})
+    if not pattern or row.get('phase') != 'running' or not row.get('pid'):
+        return None
+    kids, seen, todo = {}, set(), [int(row['pid'])]
+    for pid, ppid, cmd in procs:
+        kids.setdefault(ppid, []).append((pid, cmd))
+    found_wait = False
+    while todo:
+        pid = todo.pop()
+        for child, cmd in kids.get(pid, []):
+            if child in seen:
+                continue
+            seen.add(child); todo.append(child)
+            words = cmd.split()
+            if words and pattern.search(' '.join(words[:1])):
+                return 'present'
+            if words and words[0].rsplit('/', 1)[-1] == 'sleep' and len(words) > 1:
+                try: found_wait = found_wait or float(words[1]) >= INNER_WAIT_S
+                except ValueError: pass
+    return 'waiting' if found_wait else 'missing'
+
+
+def inner_dead(a, procs, now):
+    """True once the agent has been missing behind a live wrapper for INNER_GRACE_S."""
+    st = inner_state(a, procs)
+    if st in (None, 'present', 'waiting'):
+        a['inner_seen'] = now
+        return False
+    return now - a.get('inner_seen', a.get('started', now)) >= INNER_GRACE_S
+
 
 def stop_client(a):
     folder=Path(a['folder'])/a['name'];row=read(folder/'.client-state.json',{})
@@ -326,6 +380,8 @@ def native_idle(a,screen,now):
                 and update.get('stop_reason')=='end_turn' and a['started']<=row['timestamp']<=now-a.get('nudge_s',120))
     except (OSError,ValueError,KeyError,IndexError,TypeError):return False
 
+EARLY_S=900
+
 def codex_idle(a,screen,now,home=None):
     """(s1cx3) A scoped Codex pane reads unknown to Herdr, so a finished turn waited for the 600 s silence rule
     (Astra: 10 min at game 9m). Idle when the arm's newest rollout in the POG Codex home ends its last turn with
@@ -336,7 +392,9 @@ def codex_idle(a,screen,now,home=None):
     try:
         mine=[]
         for path in (home/'sessions').rglob('rollout-*.jsonl'):
-            if path.stat().st_mtime<a['started']:continue
+            # (pubt1) the workspace path names the run; a turn may end before full_run registers the seat (a paused
+            # start: the clients run before init), so EARLY_S before a['started'] counts too
+            if path.stat().st_mtime<a['started']-EARLY_S:continue
             with path.open('rb') as f:
                 if ws in f.read(16384):mine.append(path)
         if not mine:return False
@@ -347,7 +405,7 @@ def codex_idle(a,screen,now,home=None):
         turns=[r for r in rows if r.get('type')=='event_msg' and r.get('payload',{}).get('type') in ('task_started','task_complete')]
         if not turns or turns[-1]['payload']['type']!='task_complete':return False
         done=datetime.datetime.fromisoformat(turns[-1]['timestamp'].replace('Z','+00:00')).timestamp()
-        return a['started']<=done<=now-a.get('nudge_s',120)
+        return a['started']-EARLY_S<=done<=now-a.get('nudge_s',120)
     except (OSError,ValueError,KeyError,IndexError,TypeError):return False
 
 def due_agents(state,now,rooms):
@@ -360,7 +418,7 @@ def due_agents(state,now,rooms):
     return [n for n,a in state['agents'].items() if now>=a['deadline'] and not a.get('completed')
             and (not a.get('held') or (state['max_shifts'] and a['shift']>=state['max_shifts']))]
 
-def watch_agent(op,state,a,now,panes,hits,rooms):
+def watch_agent(op,state,a,now,panes,hits,rooms,procs=None):
     folder=Path(a['folder'])/a['name'];rest=read(folder/'resting.json',{})
     hit=hits.get(a['name'])
     if hit and (not rest or hit['reset']>rest.get('until',0)):
@@ -388,6 +446,11 @@ def watch_agent(op,state,a,now,panes,hits,rooms):
     stopped=pane_resume.provider_stop(a['kind'],screen)
     status=panes.status(a['pane']) if a.get('pane') else None
     if stopped and status=='working':stopped=None
+    if alive and not stopped:
+        try:
+            if inner_dead(a,procs if procs is not None else process_table(),now):
+                alive=False;stopped='the agent process is gone behind its live wrapper';a.pop('inner_seen',None)
+        except (subprocess.SubprocessError,OSError):pass
     if not alive or stopped:
         a['restarts']+=1
         if a['restarts']>4:
@@ -440,7 +503,13 @@ def searches(op,state,force=False):
 def watch(run):
     op=op_dir(run);stop=threading.Event();panes=pane_resume.HerdrPanes()
     for sig in (signal.SIGTERM,signal.SIGINT):signal.signal(sig,lambda *_:stop.set())
+    # (pubt1) full-watch.log (daily_run's start_watcher appends stdout and stderr): a line at each start and stop, and
+    # a traceback for each error the loop survives, so a watch that dies or misbehaves leaves a trail
+    print(time.strftime('%Y-%m-%d %H:%M:%S'),'watch start pid',os.getpid(),flush=True)
+    import atexit
+    atexit.register(lambda:print(time.strftime('%Y-%m-%d %H:%M:%S'),'watch stop pid',os.getpid(),flush=True))
     with lock(op/'full-watch.lock'):
+        print(time.strftime('%Y-%m-%d %H:%M:%S'),'watch holds the lock',flush=True)
         while not stop.is_set():
             try:
                 pinned()
@@ -464,8 +533,10 @@ def watch(run):
                         if all(a.get('completed') for a in state['agents'].values()):
                             state['phase']='shifts-complete';event(op,'shifts-complete')
                     if state['phase']=='running':
+                        try:procs=process_table()
+                        except (subprocess.SubprocessError,OSError):procs=None
                         for a in state['agents'].values():
-                            if now<a['deadline']:watch_agent(op,state,a,now,panes,hits,rooms)
+                            if now<a['deadline']:watch_agent(op,state,a,now,panes,hits,rooms,procs)
                         if os.environ.get('POG_IDLE_NUDGE','1')=='1':nudge(op,state,now)
                         # inside the lock and before the write: the pause's alert mark is kept in full-run.json
                         try:quiet_watch(op,state);state.pop('quiet_error',None)
@@ -476,7 +547,9 @@ def watch(run):
                 searches(op,state,force=state['phase']=='shifts-complete')
                 if state['phase']=='shifts-complete':return
             except BlockingIOError:pass # a deliberate operator shift holds the mutation lock
-            except Exception as e:alert(op,'watchdog-error',e)
+            except Exception as e:
+                print(time.strftime('%Y-%m-%d %H:%M:%S'),'watch error:',flush=True);traceback.print_exc();sys.stdout.flush()
+                alert(op,'watchdog-error',e)
             stop.wait(20)
 
 

@@ -311,6 +311,8 @@ PY
     # (mt309 note-mt309-z16) an agy seat with its team's own signed-in home (POG_AGY_HOME, set per team by the launcher)
     local home_env=""
     [ "$kind" != agy ] || [ -z "${POG_AGY_HOME:-}" ] || home_env="POG_AGY_HOME='$POG_AGY_HOME' "
+    # (note-mt309-z22) the run's own pinned agy copy, when the launcher names one
+    [ "$kind" != agy ] || [ -z "${POG_AGY_BIN:-}" ] || home_env="${home_env}POG_AGY_BIN='$POG_AGY_BIN' "
     herdr pane run "$1" "${home_env}python3 '$root/tools/agent-scope.py' '$root' '${POG_PROXY:?isolated clients require their provider proxy}' '$prepared'" >/dev/null
   else herdr pane run "$1" "'$2'" >/dev/null; fi
 }

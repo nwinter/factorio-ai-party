@@ -370,8 +370,11 @@ class Finder:
             for root in r.get("grok", []) + [home]:
                 for u in glob.glob(os.path.join(root, "sessions", quote(self.workspace(agent), safe=""), "*", "updates.jsonl")):
                     out.setdefault(os.path.realpath(u), (agent, grok_updates_line))
+        # (pubt1) a team's own agy home (~/.pog-agy/TEAM/home, tools/agent-scope.py's POG_AGY_HOME) keeps its brain there;
+        # placed() still matches each conversation to its run and agent by name
+        team_homes = sorted(glob.glob(os.path.expanduser("~/.pog-agy/*/home/.gemini/antigravity-cli")))
         for agent in by_kind.get("agy", []):
-            for root in r.get("agy", []):
+            for root in r.get("agy", []) + [h for h in team_homes if h not in r.get("agy", [])]:
                 for conv in glob.glob(os.path.join(root, "brain", "*")):
                     p = os.path.join(conv, ".system_generated", "logs", "transcript.jsonl")
                     try:

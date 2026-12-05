@@ -429,6 +429,8 @@ class FullRunCodexClaude(unittest.TestCase):
         self.assertEqual(D(st('running'),{},at(11)),('adopt',180))
         self.assertEqual(D(st('running'),{'days':{'2026-12-07':{}}},at(11)),('watch',))
         self.assertEqual(D(st('running'),{},at(14,1)),('end',))
+        self.assertEqual(D(st('running'),{},at(9,40))[0],'idle')         # a paused launch before the window: left alone
+        self.assertEqual(D(st('running'),{'days':{'2026-12-07':{}}},at(16)),('end',))
         self.assertEqual(D(st('shifts-complete'),{},at(14,1)),('pause',))
         self.assertEqual(D(st('shifts-complete'),{'paused':True},at(9,59))[0],'idle')
         self.assertEqual(D(st('shifts-complete'),{'paused':True},at(10)),('start',240))
@@ -457,7 +459,7 @@ class FullRunCodexClaude(unittest.TestCase):
                  patch.object(full_run,'indexes',lambda *x:None),patch.object(full_run,'pause_world',lambda p=True:calls.append(('pause',p))),\
                  patch.object(full_run,'stop_client',lambda a:calls.append(('stop',a['name']))),\
                  patch.object(daily_run,'watcher_alive',lambda r:False),patch.object(daily_run,'start_watcher',lambda o,r:calls.append(('watcher',))),\
-                 patch.object(daily_run,'alert',lambda *x:None),patch.object(daily_run,'server_watch',lambda *x:None),\
+                 patch.object(daily_run,'alert',lambda *x:None),patch.object(daily_run,'server_watch',lambda *x:None),patch.object(daily_run,'stall_check',lambda *x:None),\
                  patch.object(daily_run,'cli_versions',lambda:{'claude':'2.1.333'}):
                 self.assertEqual(daily_run.step('r','10:00-14:00',tz,True,now=at(10)),('start',240))
                 st=run_state.read(op/'full-run.json');self.assertEqual((st['phase'],st['max_shifts'],st['session_rule']),('running',2,True))
@@ -477,7 +479,7 @@ class FullRunCodexClaude(unittest.TestCase):
              patch.object(daily_run,'newest_save',lambda r:['/x/r-auto-03.zip',1000.0]),\
              patch.object(daily_run.subprocess,'run',lambda args,**k:(runs.append(args[1:]),R())[1]),\
              patch.object(daily_run,'alert',lambda op,k,m:alerts.append(k)),patch.object(full_run,'event',lambda *a,**k:None),\
-             patch.object(full_run,'pause_world',lambda p=True:pauses.append(p)):
+             patch.object(full_run,'pause_world',lambda p=True:pauses.append(p)),patch.object(daily_run,'restart_notice',lambda op,m:['g1']):
             daily={}
             self.assertEqual(daily_run.server_watch(Path(d),'r',daily,'shifts-complete','2026-12-07',2000.0),('server','down',1))
             self.assertEqual(runs,[])
@@ -533,6 +535,75 @@ class FullRunCodexClaude(unittest.TestCase):
              " 300.900 Info MainLoop.cpp:458: Saving progress: 50%\n 301.350 Info MainLoop.cpp:458: Saving progress: 100.000000%\n")
         self.assertEqual(autosave.stalls(log),[['mt.zip',0.057],['pubt1-auto-01.zip',1.25]])
         self.assertEqual(autosave.stalls(log,'pubt1'),[['pubt1-auto-01.zip',1.25]])
+        game=("1778.138 Info AppManager.cpp:424: Saving game as /x/data/saves/pubt1-auto-02\n"
+              "1778.306 Info AppManagerStates.cpp:2131: Saving finished\n")
+        self.assertEqual(autosave.stalls(game,'pubt1'),[['pubt1-auto-02.zip',0.168]])
+
+    def test_liveness_sees_a_dead_agent_behind_a_live_wrapper(self):
+        # (pubt1) both Neon seats exited at launch while agy's loop (the wrapper's child) retried every 30 s
+        with tempfile.TemporaryDirectory() as d:
+            for name in ('neon','astra'):
+                (Path(d)/name).mkdir(); run_state.write(Path(d)/name/'.client-state.json',{'phase':'running','pid':100 if name=='neon' else 200})
+            neon={'name':'neon','kind':'agy','folder':d,'started':1000.0}; astra={'name':'astra','kind':'codex','folder':d,'started':1000.0}
+            healthy=[(101,100,'bash /x/neon/.agy-loop.sh'),(102,101,'bash /x/neon/.agy-loop.sh'),(103,102,'python3 /x/tools/agy-local.py -p go'),
+                     (104,103,'/Users/owner/.local/bin/agy --output-format stream-json -p go'),
+                     (201,200,'/opt/homebrew/bin/codex -C /x/astra'),(202,201,'/opt/homebrew/Caskroom/codex/0.172.0/bin/codex-code-mode-host')]
+            crash=[(101,100,'bash /x/neon/.agy-loop.sh'),(105,101,'sleep 30'),(200,1,'python3 agent-watch-run.py'),(206,200,'bash /x/astra/.codex-watch.sh')]
+            quota=[(101,100,'bash /x/neon/.agy-loop.sh'),(106,101,'sleep 3600')]
+            self.assertEqual(full_run.inner_state(neon,healthy),'present');self.assertEqual(full_run.inner_state(astra,healthy),'present')
+            self.assertEqual(full_run.inner_state(neon,crash),'missing');self.assertEqual(full_run.inner_state(astra,crash),'missing')
+            self.assertEqual(full_run.inner_state(neon,quota),'waiting')
+            self.assertFalse(full_run.inner_dead(neon,healthy,1100.0))
+            self.assertFalse(full_run.inner_dead(neon,crash,1200.0))        # 100 s missing: within the grace
+            self.assertTrue(full_run.inner_dead(neon,crash,1281.0))         # 181 s since last seen
+            self.assertFalse(full_run.inner_dead(neon,quota,1300.0))       # a quota wait resets it
+            self.assertIsNone(full_run.inner_state({'name':'opus','kind':'claude','folder':d},healthy))  # no wrapper: claude_client decides
+            calls=[]
+            st={'agents':{'neon':dict(neon,pane='p1',restarts=0,held=False)},'nudge_s':20}
+            class P:
+                def read(s,p):return ''
+                def status(s,p):return 'working'
+            with patch.object(full_run,'live_client',lambda a:True),patch.object(full_run,'change',lambda op,s,n,reason=None,**k:calls.append((n,reason))),\
+                 patch.object(full_run,'alert',lambda *x:None):
+                st['agents']['neon']['inner_seen']=1000.0
+                full_run.watch_agent(Path(d),st,st['agents']['neon'],1300.0,P(),{},{},crash)
+            self.assertEqual(calls,[(['neon'],'restart')])
+
+    def test_restart_notice_tells_every_seat_the_same_line(self):
+        import daily_run, team_views
+        sent=[]
+        class R:
+            def op(self,action,args,team=None):sent.append((action,args['to'],args['text'],team))
+        with tempfile.TemporaryDirectory() as d,patch.object(team_views,'Reader',R):
+            run_state.write(Path(d)/'full-run.json',{'agents':{'g1':{'name':'g1','team':'green'},'b1':{'name':'b1','team':'blue'}}})
+            self.assertEqual(sorted(daily_run.restart_notice(Path(d),5.4)),['b1','g1'])
+        self.assertEqual({s[2] for s in sent},{daily_run.RESTART_NOTICE.format(m=5)})
+        self.assertEqual({(s[1],s[3]) for s in sent},{('g1','green'),('b1','blue')})
+        self.assertNotIn('green',sent[0][2]);self.assertNotIn('blue',sent[0][2])
+
+    def test_stall_check_records_and_alerts_over_a_second(self):
+        import daily_run
+        alerts=[];rows=[[['pubt1-auto-01.zip',0.32],['pubt1-auto-02.zip',0.43]]]
+        with patch.object(daily_run,'save_stalls',lambda r:rows[0]),patch.object(daily_run,'alert',lambda op,k,m:alerts.append(k)):
+            daily={};self.assertEqual(daily_run.stall_check(None,'pubt1',daily,'d1'),0.43)
+            self.assertEqual((daily['days']['d1']['save_stall_max'],alerts),(0.43,[]))
+            rows[0]=[['pubt1-auto-03.zip',1.2]];daily_run.stall_check(None,'pubt1',daily,'d1')
+            self.assertEqual((daily['days']['d1']['save_stall_max'],alerts),(1.2,['save-stall-over-1s']))
+
+    def test_daily_site_lines_once_while_live(self):
+        import daily_run
+        said=[]
+        with tempfile.TemporaryDirectory() as d,patch.object(full_run,'say',lambda op,key,text:said.append((key,text))):
+            op=Path(d);daily={}
+            self.assertFalse(daily_run.announce_day(op,daily,'d1','10:00-14:00','start'))   # session not live: nothing
+            run_state.write(op/'public-session.json',{'phase':'live'})
+            self.assertTrue(daily_run.announce_day(op,daily,'d1','10:00-14:00','start'))
+            self.assertFalse(daily_run.announce_day(op,daily,'d1','10:00-14:00','start'))  # once a day
+            daily_run.announce_day(op,daily,'d1','10:00-14:00','quota',1797184800.0)
+        self.assertEqual([k for k,_ in said],['daily-d1-start','daily-d1-quota'])
+        self.assertIn('14:00 PST',said[0][1]);self.assertIn('usage limit',said[1][1])
+        import announce
+        self.assertFalse(any(announce.PRIVATE.search(t) for _,t in said))
 
     def test_session_rule_stops_every_seat_and_pauses(self):
         calls=[]

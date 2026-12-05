@@ -57,6 +57,54 @@ def newest_save(run):
     return json.loads(out) if out else None
 
 
+STALL_ALERT_S = 1.0
+
+
+def save_stalls(run):
+    """The run's rotating saves in the server's log since it last started: [[file, seconds], ...] (autosave.stalls)."""
+    import autosave, shlex
+    text = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', os.environ.get('IMAC_HOST', 'imac.local'),
+                           'cat ' + shlex.quote(os.environ.get('MT_DIR', '/Users/owner/pog-mt21') + '/server.out')],
+                          capture_output=True, text=True, timeout=60).stdout
+    return autosave.stalls(text, run)
+
+
+def stall_check(op, run, daily, day):
+    """(note-mt309 01:55 reading, operator) At each session end: the day's longest save stall in its record; an alert
+    over STALL_ALERT_S (the operator then moves the rotation to 10 minutes)."""
+    try:
+        rows = save_stalls(run)
+    except Exception as e:
+        alert(op, 'save-stall-unread', e); return None
+    worst = max((r[1] for r in rows), default=None)
+    d = daily.setdefault('days', {}).setdefault(day, {})
+    if worst is not None:
+        d['save_stall_max'] = max(worst, d.get('save_stall_max') or 0); d['save_stall_saves'] = len(rows)
+        if d['save_stall_max'] > STALL_ALERT_S:
+            alert(op, 'save-stall-over-1s', f"{run}: the longest rotating save today stalled the world {d['save_stall_max']} s")
+    return worst
+
+
+RESTART_NOTICE = ('Note from the run: the game server restarted after a fault, and the world went back to a save from about '
+                  '{m} minutes ago. What you did or wrote down in those last {m} minutes did not happen in the world as it is now; '
+                  'check the current state before you continue.')
+
+
+def restart_notice(op, minutes):
+    """(operator on pubt1) The same line to every seat after a server restart: how far the world went back. No team or
+    rival facts. Returns the seats told."""
+    from team_views import Reader
+    state = read(op/'full-run.json', {}) or {}
+    reader, told = Reader(), []
+    text = RESTART_NOTICE.format(m=max(1, round(minutes)))
+    for a in state.get('agents', {}).values():
+        try:
+            reader.op('tell', {'to': a['name'], 'text': text}, team=a['team']); told.append(a['name'])
+        except Exception as e:
+            alert(op, 'restart-notice-failed', f"{a['name']}: {e}")
+    return told
+
+
 def server_watch(op, run, daily, phase, day, now):
     """None when the server is fine; else what the watchdog did."""
     sv = server_status()
@@ -81,6 +129,8 @@ def server_watch(op, run, daily, phase, day, now):
     daily['server_bad'] = 0
     if ok and phase != 'running':
         full_run.pause_world(True)
+    if ok:
+        daily['restarts'][-1]['told'] = restart_notice(op, (now - save[1]) / 60)
     alert(op, 'server-restarted' if ok else 'server-restart-failed',
           f"{sv}: from {save[0].rsplit('/', 1)[-1]} (saved {int((now - save[1]) / 60)} min before)" + ('' if ok else ': ' + (r.stdout + r.stderr)[-300:]))
     full_run.event(op, 'server-restarted', was=sv, save=save[0], ok=ok)
@@ -118,12 +168,14 @@ def start_watcher(op, run):
 
 
 CLIS = {'claude': ['/Users/owner/.local/bin/claude', '--version'], 'codex': ['codex', '--version'],
-        'agy': ['/Users/owner/.local/bin/agy', '--version']}
+        'agy': ['/Users/owner/.local/bin/agy', '--version']}   # agy: the run's POG_AGY_BIN when it names one
 
 
 def cli_versions():
     out = {}
     for k, cmd in CLIS.items():
+        if k == 'agy' and os.environ.get('POG_AGY_BIN'):
+            cmd = [os.environ['POG_AGY_BIN'], '--version']
         try: out[k] = subprocess.run(cmd, capture_output=True, text=True, timeout=30).stdout.strip().splitlines()[0]
         except Exception as e: out[k] = f'unreadable: {e}'[:80]
     return out
@@ -140,6 +192,31 @@ def version_check(op, daily):
     return v, changed
 
 
+# (note-mt309-z22, Nick d27) a line in the site's chat at each session start and planned stop, and at a quota stop
+LINES = {'start': "Today's session has started: all three teams play until {end} PST.",
+         'end': "Today's session has ended. Play resumes at the next daily session, {start}-{end} PST.",
+         'quota': ("Play is paused: one of the models has reached its usage limit, so all teams wait together. Play resumes "
+                   "at the first daily session ({start}-{end} PST) after the limit resets, expected {when}.")}
+
+
+def announce_day(op, daily, day, window, kind, until=None):
+    """One site chat line per day and kind (full_run.say posts only while the public session is live)."""
+    d = daily.setdefault('days', {}).setdefault(day, {})
+    key = 'announced_' + kind
+    if d.get(key):
+        return False
+    start, end = window.split('-')
+    when = time.strftime('%a %b %-d', time.localtime(until)) if until else 'later this week'
+    text = LINES[kind].format(start=start, end=end, when=when)
+    session = read(op/'public-session.json', {}) or {}
+    if session.get('phase') != 'live':
+        return False
+    try:
+        full_run.say(op, f'daily-{day}-{kind}', text); d[key] = time.time(); return True
+    except Exception as e:
+        alert(op, 'announcement-failed', e); return False
+
+
 def decide(state, daily, now, window, tz, hits, rooms):
     """One step's action, from the clock and the state alone: ('start', minutes) | ('watch',) | ('end',) | ('pause',)
     | ('wait', why) | ('idle', why)."""
@@ -148,6 +225,9 @@ def decide(state, daily, now, window, tz, hits, rooms):
     if phase == 'stopped':
         return ('idle', 'the operator stopped the run')
     if phase == 'running':
+        if now < ws and day not in daily.get('days', {}):
+            # (pubt1) launched before the window (a paused launch at 09:40): left alone until the window opens
+            return ('idle', 'a launched session waits for the window')
         if not (ws <= now < we):
             return ('end',)
         # a session launch.py started (paused) and daily_run has not recorded: taken over once
@@ -223,6 +303,8 @@ def step(run, window, tz, execute, now=None):
         full_run.pause_world(True); daily['paused'] = True
         d = daily.setdefault('days', {}).setdefault(day, {}); d.update(end=now, end_why='ended at the window')
         full_run.event(op, 'session-ended', day=day, why='window')
+        stall_check(op, run, daily, day)
+        announce_day(op, daily, day, window, 'end')
     elif action[0] == 'pause':
         full_run.pause_world(True); daily['paused'] = True
         why = 'a seat reached its stop' if state['phase'] == 'session-stopped' else 'the shift ended'
@@ -230,8 +312,13 @@ def step(run, window, tz, execute, now=None):
         sday = window_of(stop.get('at', now), window, tz)[0]
         d = daily.setdefault('days', {}).setdefault(sday, {}); d.setdefault('end', now); d['end_why'] = why
         full_run.event(op, 'session-ended', day=sday, why=why)
+        stall_check(op, run, daily, sday)
+        announce_day(op, daily, sday, window, 'quota' if state['phase'] == 'session-stopped' else 'end', stop.get('until'))
     elif action[0] == 'wait' and daily.get('waiting') != [day, action[1]]:
         daily['waiting'] = [day, action[1]]; alert(op, 'daily-waiting', action[1])
+    # the start line once the public session is live (it starts a minute or two after the session)
+    if action[0] in ('watch', 'start', 'adopt') and (daily.get('days', {}).get(day) or {}).get('start'):
+        announce_day(op, daily, day, window, 'start')
     daily['last'] = dict(at=now, action=list(action))
     write(dpath, daily)
     return action
