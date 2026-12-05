@@ -685,9 +685,10 @@ def natural_verdict(starts, oil, spawns, oil_clear):
     return not bad, bad, round(max(ratios), 3) if ratios else None, near_oil, adjust
 
 
-def natural_mgs(lay, base, seed):
+def natural_mgs(lay, base, seed, enemy_frequency=1.0):
     mgs = {k: v for k, v in json.loads(json.dumps(base)).items() if not k.startswith("_")}
     mgs["seed"] = seed
+    mgs.setdefault("autoplace_controls", {}).setdefault("enemy-base", {"frequency": 1, "size": 1})["frequency"] = enemy_frequency
     mgs["starting_points"] = [{"x": t["spawns"]["nauvis"][0], "y": t["spawns"]["nauvis"][1]} for t in lay["teams"]]
     return mgs
 
@@ -710,7 +711,7 @@ def cmd_natural_search(a):
     oil_clear = max(1.6 * math.dist(spawns[0], centre), 500)
     for seed in seeds:
         d = os.path.join(out_dir, str(seed)); os.makedirs(d, exist_ok=True)
-        mgs = natural_mgs(lay, base, seed)
+        mgs = natural_mgs(lay, base, seed, a.natural_enemy_frequency)
         json.dump(mgs, open(os.path.join(d, "map-gen-settings.json"), "w"))
         t0 = time.time(); rd = f"{a.mt_dir}/natural/{seed}"
         ssh(a.client_host, f"mkdir -p '{rd}'")
@@ -735,7 +736,8 @@ def cmd_natural_search(a):
             row = dict(seed=seed, distance=a.distance, ok=ok, worst_ratio=worst, why=why, adjust=adjust, open64=open64,
                        nearest_other_oil=[round(x) if x else None for x in near_oil], oil_clear=round(oil_clear),
                        starts=got["starts"], create_s=round(created, 1), measure_s=round(time.time() - t1, 1))
-            rows = [x for x in rows if x["seed"] != seed] + [row]
+            row["enemy_frequency"] = a.natural_enemy_frequency
+            rows = [x for x in rows if (x["seed"], x.get("enemy_frequency", 1.0)) != (seed, a.natural_enemy_frequency)] + [row]
             json.dump(rows, open(path, "w"), indent=1)
             print(json.dumps({k: row[k] for k in ("seed", "ok", "worst_ratio", "why", "adjust", "nearest_other_oil", "create_s", "measure_s")}), flush=True)
         finally:
@@ -767,6 +769,7 @@ def main():
         p.add_argument("--margins", type=int, nargs="*", default=[64, 96, 128])
         p.add_argument("--enemy-frequency", type=float, default=ENEMY[0])
         p.add_argument("--enemy-size", type=float, default=ENEMY[1])
+        p.add_argument("--natural-enemy-frequency", type=float, default=1.0, help="natural-search: enemy base frequency (vanilla 1)")
         p.add_argument("--client-app", default=MAC_APP)
         p.add_argument("--client-host", default="imac.local")
         p.add_argument("--mt-dir", default=MT_DIR)
