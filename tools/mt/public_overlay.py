@@ -26,6 +26,7 @@ from public_race import (project, Race, Director, read_views, icons, speech, pro
 from public_feed import project_feed
 from public_audio import PublicAudio, AudioRoutes
 from public_tours import Tours
+from model import platform_shot
 
 CAMERA = 'pog-director2'
 # The one camera rectangle, in overlay pixels. The OBS scene item (public_stream.setup_obs) and the
@@ -222,12 +223,98 @@ def operator_audience(op, teams, now):
     return audience({'operator':data} if data else {},teams,now)
 
 
+PLANETS = ('nauvis', 'vulcanus', 'gleba', 'fulgora', 'aquilo')
+PLATFORM_HOLD_S = 40
+
+
+class PlatformWatch:
+    """(mt309 note-mt309-z17) Each team's space platforms, from its feed's space.platforms cards (name, where, route,
+    view: the main stream's platform read): a shot when one is completed, launches, arrives or is lost, each once and in
+    order; and every other tour stop of a team that has one shows its platform. Platforms already there when the
+    overlay starts raise no event."""
+    def __init__(self):
+        self.cards, self.pending, self.lost, self.turn = {}, [], set(), {}
+
+    def update(self, team, data, now):
+        sp = obj(obj(data).get('space'))
+        cards = {c['name']: c for c in map(obj, list_rows(sp.get('platforms'))) if isinstance(c.get('name'), str)}
+        before = self.cards.get(team)
+        events = []
+        if before is not None:
+            for name, c in cards.items():
+                b = before.get(name)
+                if c.get('view') and (b is None or not b.get('view')):
+                    events.append((name, 'completed'))
+                elif b is not None and not b.get('route') and c.get('route'):
+                    events.append((name, 'launched'))
+                elif b is not None and b.get('route') and not c.get('route'):
+                    events.append((name, 'arrived'))
+        for x in map(obj, list_rows(sp.get('lost'))):
+            key = (team, x.get('name'))
+            if isinstance(x.get('name'), str) and key not in self.lost:
+                self.lost.add(key)
+                if before is not None:
+                    events.append((x['name'], 'lost'))
+        self.cards[team] = cards
+        for name, why in events:
+            self.pending.append({'team': team, 'name': name, 'why': why, 'at': now})
+        return events
+
+    def next_event(self, now):
+        self.pending = [e for e in self.pending if now - e['at'] < 180]
+        return self.pending.pop(0) if self.pending else None
+
+    def card(self, team, name=None):
+        cards = [c for c in self.cards.get(team, {}).values() if c.get('view')]
+        if name is not None:
+            cards = [c for c in cards if c['name'] == name]
+        # in flight first: the more watchable one
+        cards.sort(key=lambda c: (not c.get('route'), c['name']))
+        return cards[0] if cards else None
+
+    def tour_turn(self, team):
+        """True on every other tour stop of a team with a platform: that stop shows the platform."""
+        if not self.card(team):
+            return False
+        self.turn[team] = not self.turn.get(team, False)
+        return self.turn[team]
+
+
+def platform_reason(card, why):
+    name, where = card.get('name') or 'platform', card.get('where') or ''
+    return {'completed': f'Platform {name} completed', 'launched': f'Platform {name} launched: {where}',
+            'arrived': f'Platform {name} arrived: {where}', 'tour': f'Platform {name}: {where}'}.get(why, f'Platform {name}')
+
+
+def cut_platform(h, card, smooth=False):
+    """The public camera on a team's platform, framed as the main stream frames one (model.platform_shot; the guns'
+    reach in flight)."""
+    shot = platform_shot(card['view'], travelling=bool(card.get('route')))
+    player = h.lua(f"local p=game.get_player('{CAMERA}') rcon.print(helpers.table_to_json{{index=p and p.connected and p.index or false}})")
+    if not player.get('index'):
+        raise ValueError('public camera is not connected')
+    reply = h.camera({'player': player['index'], 'zoom': shot['zoom'], 'smooth': bool(smooth), 'surface': shot['surface'],
+                      'position': shot['position']})
+    if not reply.get('ok'):
+        raise RuntimeError('camera command refused')
+    return {'team': h.team, 'surface': shot['surface'], 'x': shot['position']['x'], 'y': shot['position']['y'],
+            'zoom': shot['zoom'], 'kind': 'platform', 'agent': None,
+            'platform': {k: card.get(k) for k in ('name', 'where', 'speed_kms', 'state')}}
+
+
+def surface_label(camera):
+    if camera.get('kind') == 'platform':
+        return 'platform'
+    return camera['surface'] if camera['surface'] in PLANETS else 'factory'
+
+
 class PublicOverlay:
     def __init__(self, op, tree, run, port=8790, dwell=30, youtube=None, camera=True, audio=False):
         self.op = op
         self.feeds = feeds(op)
         self.race, self.director = Race(), Director(dwell)
         self.tours = Tours(op, float(os.environ.get('POG_MT_TOUR_SECONDS', '3600')))
+        self.platforms, self.platform_hold = PlatformWatch(), 0
         self.rosters = {t: roster(tree, run, t) for t, _ in self.feeds}
         self.harnesses = {t: Harness('imac2', t) for t, _ in self.feeds} if camera else {}
         self.stop = threading.Event()
@@ -329,20 +416,39 @@ class PublicOverlay:
                         self.state['stream'] = {'youtube_video_id': self.youtube}
                 # Private to the director: where each roster agent is and how much it is doing.
                 scout = {t: subjects(data, {a['name'] for a in self.rosters[t]}, now) for t, data in fresh.items()}
-                tour_choice, hold = self.tours.choose(rows, now) if self.harnesses else (None, False)
-                choice = tour_choice or (self.director.choose(rows, self.state['events'], now, scout)
-                                         if self.harnesses and not hold else None)
+                for team, data in fresh.items():
+                    self.platforms.update(team, data, now)
+                # (note-mt309-z17) a platform's moment first: completed, launched, arrived or lost
+                event = self.platforms.next_event(now) if self.harnesses and now >= self.platform_hold else None
+                card = event and self.platforms.card(event['team'], event['name'])
+                if event and event['team'] in fresh and (card or event['why'] == 'lost'):
+                    tour_choice, hold = None, False
+                    choice = (event['team'], platform_reason(card or {'name': event['name']}, event['why'])
+                              if event['why'] != 'lost' else f"Platform {event['name']} lost")
+                else:
+                    card = None
+                    tour_choice, hold = self.tours.choose(rows, now) if self.harnesses and now >= self.platform_hold else (None, now < self.platform_hold)
+                    if tour_choice and self.platforms.tour_turn(tour_choice[0]):
+                        card = self.platforms.card(tour_choice[0])
+                        tour_choice = (tour_choice[0], platform_reason(card, 'tour'))
+                    choice = tour_choice or (self.director.choose(rows, self.state['events'], now, scout)
+                                             if self.harnesses and not hold else None)
                 if choice:
                     team, reason = choice
                     try:
-                        camera = cut(self.harnesses[team], fresh[team], self.director.best(scout.get(team)),
-                                     smooth=team == self.director.current)
+                        if card:
+                            camera = cut_platform(self.harnesses[team], card, smooth=False)
+                            self.platform_hold = time.time() + PLATFORM_HOLD_S
+                        else:
+                            camera = cut(self.harnesses[team], fresh[team], self.director.best(scout.get(team)),
+                                         smooth=team == self.director.current)
                         since = time.time()
                         self.director.success(team, since, camera['agent'])
                         with self.lock:
-                            surface = camera['surface'] if camera['surface'] in ('nauvis', 'vulcanus', 'gleba', 'fulgora', 'aquilo') else 'factory'
-                            self.state['camera'] = {'team': team, 'surface': surface, 'since': since, 'reason': reason,
+                            self.state['camera'] = {'team': team, 'surface': surface_label(camera), 'since': since, 'reason': reason,
                                                     'agent': camera['agent'], 'kind': camera['kind']}
+                            if camera.get('platform'):
+                                self.state['camera']['platform'] = camera['platform']
                             if tour_choice:
                                 self.state['tour'] = self.tours.success(next(r for r in rows if r['team']==team), since)
                         print(f'camera: {team} {camera}', flush=True)

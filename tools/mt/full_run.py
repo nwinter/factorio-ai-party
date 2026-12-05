@@ -255,6 +255,27 @@ def quota(brief,team_file,now):
         if 0<=now-float(p.get('observed_at') or brief['generated_at'])<=900])
     return quota_check.at_limit(brief,str(team_file),now),quota_check.room(brief,str(team_file),now)
 
+def pause_world(paused=True):
+    """The run's world paused or resumed by the operator (RCON; the quiet watch never undoes it)."""
+    from run_state import rcon
+    return rcon(f"game.tick_paused={'true' if paused else 'false'}; rcon.print(game.tick)")
+
+
+def session_stop(op,state,hits,now):
+    """(mt309 note-mt309-z20) The public run's rule: when any seat reaches its stop, the whole session stops. Every
+    client is stopped and held, the world pauses, and the watch ends; daily_run.py starts the next session in a later
+    daily window once every seat has room again."""
+    for a in state['agents'].values():
+        stop_client(a);a['held']=True;a['hold_reason']='session';a['completed']=True
+    resets=[h.get('reset') for h in hits.values() if h.get('reset')]
+    state['phase']='session-stopped'
+    state['session_stop']=dict(at=now,until=max(resets) if resets else None,seats=hits)
+    try:pause_world(True)
+    except Exception as e:alert(op,'session-pause-failed',e)
+    event(op,'session-stopped',seats=hits,until=state['session_stop']['until'])
+    alert(op,'session-stopped',f"{', '.join(sorted(hits))} at the stop: every seat held and the world paused until a later daily window")
+
+
 def operator_call(action,args=None):
     from map_probe import call
     return call(action,args or {})
@@ -359,6 +380,8 @@ def watch_agent(op,state,a,now,panes,hits,rooms):
     if LOGIN.search(screen):
         a['held']=True;stop_client(a);alert(op,'login-required',a['name']);return
     if LIMIT.search(screen):
+        if state.get('session_rule') and a['name'] not in rooms:
+            session_stop(op,state,{a['name']:{'reset':None,'window':'the client says its limit is reached'}},now);return
         # Unknown reset is a firm local hold, not a guessed time or endless retry.
         if a['name'] not in rooms:
             a['held']=True;a['hold_reason']='quota';stop_client(a);alert(op,'quota-reset-unknown',a['name']);return
@@ -428,7 +451,9 @@ def watch(run):
                     hits,rooms={},{}
                     for folder in {a['folder'] for a in state['agents'].values()}:
                         h,r=quota(brief,Path(folder)/'team.tsv',now);hits.update(h);rooms.update(r)
-                    due=due_agents(state,now,rooms)
+                    # (note-mt309-z20) the session rule: one seat at its stop stops every seat
+                    if state.get('session_rule') and hits:session_stop(op,state,hits,now)
+                    due=due_agents(state,now,rooms) if state['phase']=='running' else []
                     if due:
                         finished=[n for n in due if state['max_shifts'] and state['agents'][n]['shift']>=state['max_shifts']]
                         for n in finished:

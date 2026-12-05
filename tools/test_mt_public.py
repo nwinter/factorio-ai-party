@@ -140,6 +140,37 @@ class PublicTest(unittest.TestCase):
         self.assertEqual(h.calls[0]['player'], 7)
         self.assertEqual(h.calls[0]['position'], {'x': 120, 'y': 210})
 
+    def test_platform_events_shots_and_tours(self):
+        # (note-mt309-z17) a team's platform: completed, launched, arrived and lost each give one shot, in order;
+        # platforms present at start give none; tour stops alternate onto a team's platform
+        view = {'surface': 'platform-3', 'hub': {'x': 0, 'y': 0}, 'bounds': {'left': -10, 'top': -12, 'right': 10, 'bottom': 12}}
+        feed = lambda plats, lost=(): {'space': {'platforms': plats, 'lost': list(lost)}}
+        old = {'name': 'Old', 'where': 'Nauvis', 'route': None, 'view': view}
+        w = overlay.PlatformWatch()
+        self.assertEqual(w.update('blue', feed([old]), 0), [])
+        self.assertEqual(w.update('blue', feed([old, {'name': 'Halloway Drift', 'where': 'Nauvis'}]), 5), [])   # no view yet
+        dock = {'name': 'Halloway Drift', 'where': 'Nauvis', 'route': None, 'view': view}
+        fly = dict(dock, where='Nauvis → Vulcanus', route={'from': 'Nauvis', 'to': 'Vulcanus', 'pct': 3}, speed_kms=40)
+        self.assertEqual(w.update('blue', feed([old, dock]), 10), [('Halloway Drift', 'completed')])
+        self.assertEqual(w.update('blue', feed([old, fly]), 20), [('Halloway Drift', 'launched')])
+        self.assertEqual(w.update('blue', feed([old, dict(dock, where='Vulcanus')]), 30), [('Halloway Drift', 'arrived')])
+        self.assertEqual(w.update('blue', feed([old], [{'name': 'Halloway Drift', 't': 40}]), 40), [('Halloway Drift', 'lost')])
+        self.assertEqual(w.update('blue', feed([old], [{'name': 'Halloway Drift', 't': 40}]), 45), [])
+        self.assertEqual([e['why'] for e in iter(lambda: w.next_event(50), None)], ['completed', 'launched', 'arrived', 'lost'])
+        self.assertEqual(overlay.platform_reason(fly, 'launched'), 'Platform Halloway Drift launched: Nauvis → Vulcanus')
+        self.assertEqual([w.tour_turn('blue'), w.tour_turn('blue'), w.tour_turn('blue')], [True, False, True])
+        self.assertFalse(w.tour_turn('green'))
+        class Harness:
+            team = 'blue'; calls = []
+            def lua(self, lua): return {'index': 7}
+            def camera(self, body): self.calls.append(body); return {'ok': True}
+        h = Harness(); cam = overlay.cut_platform(h, fly)
+        self.assertEqual((cam['kind'], cam['surface'], cam['platform']['name']), ('platform', 'platform-3', 'Halloway Drift'))
+        self.assertEqual(h.calls[0]['surface'], 'platform-3'); self.assertEqual(h.calls[0]['player'], 7)
+        self.assertEqual(overlay.surface_label(cam), 'platform')
+        self.assertEqual(overlay.surface_label({'kind': 'base', 'surface': 'platform-3'}), 'factory')
+        self.assertEqual(overlay.surface_label({'kind': 'follow', 'surface': 'vulcanus'}), 'vulcanus')
+
     def test_obs_isolated_and_record_owned(self):
         obs, receipt = FakeOBS(), {}
         stream.setup_obs(obs, 'http://127.0.0.1:8790/', receipt)

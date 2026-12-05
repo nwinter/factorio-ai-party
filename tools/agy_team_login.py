@@ -33,6 +33,7 @@ sys.path.insert(0, str(ROOT/'tools'))
 from full_tools import NETGATE_ALLOW
 HOME = Path.home()
 PROMPT = 'Reply with the single word OK.'
+REFUSED_UPDATER, REFUSED_HOSTS = 'antigravity-cli-auto-updater-', ('www.gstatic.com',)
 SIGN_IN = re.compile(r'open this link|sign in|log in|login', re.I)
 ANSI = re.compile(r'\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\x1b[()][A-Z0-9]|\r')
 
@@ -197,7 +198,10 @@ def check(a):
     finally:
         gp.terminate()
     seen = hosts(work)
-    checks['gate'] = dict(ok=all(seen.values()), hosts=seen)
+    # (mt309 note-mt309-z16) two hosts stay refused by design: the updater (updates are off) and www.gstatic.com (the
+    # plugin marketplace and a web stylesheet, not needed); any other refused host fails the check
+    unexpected = sorted(h for h, ok in seen.items() if not ok and not (h.startswith(REFUSED_UPDATER) or h in REFUSED_HOSTS))
+    checks['gate'] = dict(ok=not unexpected, hosts=seen, unexpected=unexpected)
     checks['owner_agy_folders_unchanged'] = dict(ok=before == owner_folders())
     res = dict(action='check', team_home=str(home), passed=all(c['ok'] for c in checks.values()), checks=checks)
     print(json.dumps(res, indent=1))

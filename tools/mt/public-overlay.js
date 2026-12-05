@@ -681,6 +681,16 @@ function drawCamera() {
 }
 function lowerThird(c, cam, team, col, slide) {
   const a = cam.agent && who(team.team, cam.agent), h = 104, x = c.x + 22 + slide, y = c.y + c.h - h - 24;
+  if (cam.kind === 'platform' && cam.platform) {  // (mt309) a team's space platform: its name, where it is, its speed
+    const p = cam.platform, nf = font(44, 800, 'disp'), title = String(p.name || 'Platform').toUpperCase();
+    const sub = [p.where, p.speed_kms ? p.speed_kms + ' km/s' : ''].filter(Boolean).join(' · ');
+    const w = clamp(Math.max(width(title, nf, 1), width(sub, font(19, 600))) + 60, 420, 760);
+    plate(x, y, w, h, {cut: 14, corners: 'tl,br', fill: 'rgba(30,29,28,.94)', fill2: 'rgba(20,19,19,.94)'}); box(x, y + 14, 7, h - 14, col);
+    text(team.team.toUpperCase() + ' · SPACE PLATFORM', x + 26, y + 28, font(14, 700), C.muted, {ls: 1.5});
+    text(fit(title, nf, w - 40, 1), x + 26, y + 70, nf, C.ink, {ls: 1});
+    if (sub) text(fit(sub, font(19, 600), w - 40), x + 26, y + 95, font(19, 600), C.text);
+    return;
+  }
   if (a) {  // the agent the camera follows: portrait, chosen name, persona, what it is doing
     const st = statusOf(a, team), nf = font(44, 800, 'disp'), name = a.shown.toUpperCase();
     const meta = [a.model, a.pronouns].filter(Boolean).join(' · '), spoke = said.get(team.team + '/' + a.name), line = lastLine(team.team, a.name);

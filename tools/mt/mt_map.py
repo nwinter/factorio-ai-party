@@ -646,6 +646,55 @@ rcon.print(helpers.table_to_json(out))
 """
 
 
+# (note-mt309-z16/z20) The public map's build on a chosen natural seed (the plan's adjustments), run after LUA_NATURAL.
+# Lines are joined with spaces before sending: no Lua comments in it.
+LUA_BUILD = r"""
+local s=game.surfaces.nauvis local P=helpers.json_to_table(%s) local out={}
+local function d2(a,b) return (a.x-b.x)^2+(a.y-b.y)^2 end
+local starts={} for _,st in ipairs(P.starts) do starts[#starts+1]={x=st[2],y=st[3]} end
+local function comps(ents,link)
+  local n=#ents local parent={} for i=1,n do parent[i]=i end
+  local function find(i) while parent[i]~=i do parent[i]=parent[parent[i]] i=parent[i] end return i end
+  if link<=2 then local at={} for i,e in ipairs(ents) do at[math.floor(e.position.x)*1048576+math.floor(e.position.y)]=i end
+    for i,e in ipairs(ents) do local x,y=math.floor(e.position.x),math.floor(e.position.y)
+      for dx=-1,1 do for dy=-1,1 do local j=at[(x+dx)*1048576+(y+dy)] if j then local a,b=find(i),find(j) if a~=b then parent[a]=b end end end end end
+  else for i=1,n do for j=i+1,n do if d2(ents[i].position,ents[j].position)<=link*link then local a,b=find(i),find(j) if a~=b then parent[a]=b end end end end end
+  local g={} for i=1,n do local r=find(i) g[r]=g[r] or {} table.insert(g[r],ents[i]) end
+  local list={} for _,v in pairs(g) do list[#list+1]=v end return list end
+local function near_any(c,r) for _,e in ipairs(c) do for _,st in ipairs(starts) do if d2(e.position,st)<=r*r then return true end end end return false end
+local function around(name,r) local seen,ents={},{} for _,st in ipairs(starts) do
+    for _,e in pairs(s.find_entities_filtered{position=st,radius=r,name=name}) do local k=math.floor(e.position.x)*1048576+math.floor(e.position.y)
+      if not seen[k] then seen[k]=true ents[#ents+1]=e end end end return ents end
+local nests={} for i,st in ipairs(starts) do local n=0
+  for _,e in pairs(s.find_entities_filtered{position=st,radius=P.nest_r,force="enemy",type={"unit-spawner","turret","unit"}}) do e.destroy() n=n+1 end nests[i]=n end
+out.nests_removed=nests
+local f,w=0,0 for _,c in ipairs(comps(around("crude-oil",P.oil_clear+200),P.oil_link)) do if near_any(c,P.oil_clear) then f=f+1 for _,e in ipairs(c) do e.destroy() w=w+1 end end end
+out.oil_removed={fields=f,wells=w}
+local up,ut,cut=0,0,0 for _,c in ipairs(comps(around("uranium-ore",P.uranium_r+150),1)) do if near_any(c,P.uranium_r) then up=up+1
+    for _,e in ipairs(c) do if not near_any({e},P.uranium_r+148) then cut=cut+1 end e.destroy() ut=ut+1 end end end
+out.uranium_removed={patches=up,tiles=ut,beyond_reach=cut}
+out.scaled={}
+for i,st in ipairs(starts) do for ore,fs in pairs(P.scale) do local fct=fs[i] if fct~=1 then local tiles,patches,edge=0,0,0
+  for _,c in ipairs(comps(s.find_entities_filtered{position=st,radius=P.comp_r,name=ore},1)) do local hit=false
+    for _,e in ipairs(c) do if d2(e.position,st)<=P.scale_r*P.scale_r then hit=true break end end
+    if hit then patches=patches+1 for _,e in ipairs(c) do if d2(e.position,st)>(P.comp_r-2)^2 then edge=edge+1 end
+      e.amount=math.max(1,math.floor(e.amount*fct+0.5)) tiles=tiles+1 end end end
+  out.scaled[#out.scaled+1]={start=P.starts[i][1],ore=ore,factor=fct,patches=patches,tiles=tiles,at_reach=edge} end end end
+local rng=game.create_random_generator(P.oil.seed) local c={x=P.centre[1],y=P.centre[2]} local found=nil
+for r=0,P.oil.max_shift,4 do local k=math.max(1,math.floor(2*math.pi*r/4)) for j=0,k-1 do
+    local q={x=math.floor(c.x+r*math.cos(2*math.pi*j/k))+0.5,y=math.floor(c.y+r*math.sin(2*math.pi*j/k))+0.5}
+    if s.can_place_entity{name="crude-oil",position=q} then found=q break end end if found then break end end
+local wells={} if found then wells[1]=found local tries=0
+  while #wells<P.oil.wells and tries<2000 do tries=tries+1 local b=wells[rng(1,#wells)] local a=rng()*2*math.pi local r=5+rng()*4
+    local q={x=math.floor(b.x+r*math.cos(a))+0.5,y=math.floor(b.y+r*math.sin(a))+0.5} local ok=s.can_place_entity{name="crude-oil",position=q}
+    if ok then for _,v in ipairs(wells) do if d2(v,q)<25 then ok=false break end end end
+    if ok then wells[#wells+1]=q end end
+  for _,q in ipairs(wells) do s.create_entity{name="crude-oil",position=q,amount=P.oil.amount} end end
+out.shared_oil={wells=#wells,centre=found,shift=found and math.floor(math.sqrt(d2(found,c))) or nil,each=P.oil.amount}
+rcon.print(helpers.table_to_json(out))
+"""
+
+
 def natural_verdict(starts, oil, spawns, oil_clear):
     """(ok, [reasons], worst ratio, nearest other oil per start, [adjustments]) for one seed's three starts. The probe's
     JSON leaves out a field that was nil in Lua (no tile of an ore in range, no nest within 500).
@@ -744,11 +793,97 @@ def cmd_natural_search(a):
             subprocess.run([sh, "stop"], check=False, capture_output=True)
 
 
+def build_factors(starts, tol=1.15):
+    """Per ore, each start's factor to the middle start's amount within 150 (1 for every start when the spread is within
+    tol already)."""
+    out = {}
+    for ore in ORES:
+        amt = [st[ore].get("amount150", 0) for st in starts]
+        if min(amt) <= 0 or max(amt) / min(amt) <= tol:
+            continue
+        mid = sorted(amt)[1]
+        out[ore] = [round(mid / a, 4) for a in amt]
+    return out
+
+
+def build_acceptance(before, after, factors):
+    """The z11 acceptance for the natural build: every ore's tiles within 150 of every start unchanged (no start patch
+    cut), the scaled amounts at their targets within 1%, nothing else moved."""
+    bad = []
+    for i, (b, a) in enumerate(zip(before, after)):
+        for ore in ORES:
+            tb, ta = b[ore].get("tiles150", 0), a[ore].get("tiles150", 0)
+            if tb != ta: bad.append(f"start {i + 1} {ore}: tiles within 150 {tb} -> {ta}")
+            want = b[ore].get("amount150", 0) * (factors.get(ore, [1, 1, 1])[i])
+            got = a[ore].get("amount150", 0)
+            if want and abs(got - want) > 0.01 * want: bad.append(f"start {i + 1} {ore}: amount {got}, wanted about {round(want)}")
+    return bad
+
+
+def cmd_natural_build(a):
+    """(note-mt309-z20) The public test map on a chosen natural seed: the seed's map (natural-search made it on the iMac)
+    started, forces and spawns set, chunks made out to OIL_R, measured, LUA_BUILD (nests within 250, whole oil fields
+    within the clear radius, whole uranium patches within 300, each start's ore patches within 150 scaled to the middle
+    start's amount, one shared field of 8 wells at the centre), measured again, judged, saved as DIR/natural/SEED/
+    test-map.zip, and the server stopped."""
+    assert a.seeds and len(a.seeds) == 1, "natural-build takes one --seeds SEED"
+    seed = a.seeds[0]
+    sh = os.path.join(HERE, "imac_mt.sh")
+    out_dir = os.path.join(a.dir, "natural", str(seed)); rd = f"{a.mt_dir}/natural/{seed}"
+    lay = layout(3, a.distance, a.planet_ring, ["green", "yellow", "blue"], "away", False)
+    spawns = [tuple(t["spawns"]["nauvis"]) for t in lay["teams"]]
+    centre = sum(x for x, _ in spawns) / 3, sum(y for _, y in spawns) / 3
+    oil_clear = max(1.6 * math.dist(spawns[0], centre), 500)
+    spec = json.dumps({"starts": [[t["name"], *t["spawns"]["nauvis"]] for t in lay["teams"]], "oil_r": OIL_R})
+    probe = lambda op: json.loads(op.lua("/silent-command " + " ".join(l.strip() for l in (LUA_NATURAL % ("[==[" + spec + "]==]")).splitlines() if l.strip())))
+    subprocess.run([sh, "stop"], check=False, capture_output=True)
+    r = subprocess.run([sh, "start", f"imac:{rd}/map.zip"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout[-300:] + r.stderr[-300:]
+    try:
+        op = op_from(a)
+        op.call("mt_setup", {"teams": [{"name": t["name"], "spawns": {"nauvis": t["spawns"]["nauvis"]}} for t in lay["teams"]],
+                             "create_surfaces": False})
+        op.call("mt_generate", {"surface": "nauvis", "position": [round(centre[0]), round(centre[1])], "radius": math.ceil(OIL_R / 32)})
+        before = probe(op)
+        factors = build_factors(before["starts"])
+        bspec = json.dumps({"starts": [[t["name"], *t["spawns"]["nauvis"]] for t in lay["teams"]], "oil_clear": oil_clear,
+                            "oil_link": 40, "uranium_r": 300, "nest_r": 250, "scale": factors, "scale_r": 150, "comp_r": 300,
+                            "centre": [round(centre[0]), round(centre[1])],
+                            "oil": {"wells": 8, "amount": 300_000, "seed": seed % 2**31, "max_shift": 40}})
+        t0 = time.time()
+        built = json.loads(op.lua("/silent-command " + " ".join(l.strip() for l in (LUA_BUILD % ("[==[" + bspec + "]==]")).splitlines() if l.strip())))
+        took = round(time.time() - t0, 1)
+        after = probe(op)
+        c, _ = op.call("mt_corridor", {"surface": "nauvis", "nest_margin": 64, "margin": 300, "water": True})
+        open64 = [x.split(":")[0] for x in c["pairs"] if x.split(": ", 1)[1].startswith("open path")]
+        ok, why, worst, near_oil, adjust = natural_verdict(after["starts"], after["oil"], spawns, oil_clear)
+        accept = build_acceptance(before["starts"], after["starts"], factors)
+        shared = built.get("shared_oil") or {}
+        shared_d = [round(math.dist((shared["centre"]["x"], shared["centre"]["y"]), sp)) for sp in spawns] if shared.get("centre") else None
+        # other oil now: every well left except the shared field's
+        sc = shared.get("centre")
+        other = [p for p in after["oil"] if not sc or math.dist(p, (sc["x"], sc["y"])) > 40]
+        nearest_other = [round(min((math.dist(p, sp) for p in other), default=0)) or None for sp in spawns]
+        save = f"pub-test-{seed}"
+        op.lua(f'/silent-command game.server_save("{save}") rcon.print("saved")')
+        time.sleep(5)
+        ssh(a.client_host, f"ls -la '{a.mt_dir}/data/saves/{save}.zip'")
+        subprocess.run(["scp", "-q", f"{a.client_host}:{a.mt_dir}/data/saves/{save}.zip", os.path.join(out_dir, "test-map.zip")], check=True)
+        row = dict(seed=seed, factors=factors, built=built, build_s=took, verdict_ok=ok, why=why, adjust_left=adjust,
+                   acceptance=accept or "pass", open64=open64, shared_oil_distance=shared_d, nearest_other_oil=nearest_other,
+                   before=before["starts"], after=after["starts"], save=os.path.join(out_dir, "test-map.zip"))
+        json.dump(row, open(os.path.join(out_dir, "build.json"), "w"), indent=1)
+        print(json.dumps({k: row[k] for k in ("seed", "factors", "built", "build_s", "verdict_ok", "why", "adjust_left", "acceptance",
+                                               "open64", "shared_oil_distance", "nearest_other_oil", "save")}), flush=True)
+    finally:
+        subprocess.run([sh, "stop"], check=False, capture_output=True)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("layout", "create", "setup", "assign", "join", "chart-test", "report", "contacts", "seed-search", "add-humans",
-                 "natural-search"):
+                 "natural-search", "natural-build"):
         p = sub.add_parser(name)
         p.add_argument("--teams", type=int, default=4)
         p.add_argument("--team-names", nargs='+', choices=TEAMS)
@@ -783,12 +918,12 @@ def main():
         p.add_argument("--human-factor", type=float, default=HUMAN_FACTOR)
         p.add_argument("--count", type=int, default=40, help="natural-search: random seeds when --seeds is empty")
     a = ap.parse_args()
-    if os.environ.get('POG_CLAIM_OWNER') and a.cmd in ('setup','assign','join','chart-test','seed-search','add-humans','natural-search'):
+    if os.environ.get('POG_CLAIM_OWNER') and a.cmd in ('setup','assign','join','chart-test','seed-search','add-humans','natural-search','natural-build'):
         from run_state import claim
         claim()
     {"layout": cmd_layout, "create": cmd_create, "setup": cmd_setup, "assign": cmd_assign, "join": cmd_join,
      "chart-test": cmd_chart_test, "report": cmd_report, "contacts": cmd_contacts, "seed-search": cmd_seed_search,
-     "add-humans": cmd_add_humans, "natural-search": cmd_natural_search}[a.cmd](a)
+     "add-humans": cmd_add_humans, "natural-search": cmd_natural_search, "natural-build": cmd_natural_build}[a.cmd](a)
 
 
 if __name__ == "__main__":

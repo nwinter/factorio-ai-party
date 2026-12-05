@@ -418,6 +418,124 @@ class FullRunCodexClaude(unittest.TestCase):
             run_state.write(op/'full-env.json',{'POG_ISOLATED':'1'})
             with self.assertRaises(RuntimeError):full_run.start_client(op,dict(a,kind='claude',route='claude-b'),op)
 
+    def test_daily_window_decides_from_the_clock_and_state(self):
+        # (note-mt309-z20) one session a day 10:00-14:00 PST for every seat; a stop waits for room in a later window
+        import daily_run
+        from zoneinfo import ZoneInfo
+        tz=ZoneInfo('America/Los_Angeles');at=lambda h,m=0,d=7:__import__('datetime').datetime(2026,12,d,h,m,tzinfo=tz).timestamp()
+        st=lambda phase:{'phase':phase,'agents':{'g1':{},'g2':{}}}
+        room={'g1':'ok','g2':'ok'}
+        D=lambda s,d,now,hits={},rooms=room:daily_run.decide(s,d,now,'10:00-14:00',tz,hits,rooms)
+        self.assertEqual(D(st('running'),{},at(11)),('watch',))
+        self.assertEqual(D(st('running'),{},at(14,1)),('end',))
+        self.assertEqual(D(st('shifts-complete'),{},at(14,1)),('pause',))
+        self.assertEqual(D(st('shifts-complete'),{'paused':True},at(9,59))[0],'idle')
+        self.assertEqual(D(st('shifts-complete'),{'paused':True},at(10)),('start',240))
+        self.assertEqual(D(st('shifts-complete'),{'paused':True},at(13,0)),('start',60))
+        self.assertEqual(D(st('shifts-complete'),{'paused':True},at(13,40))[0],'idle')       # under 30 min left
+        self.assertEqual(D(st('session-stopped'),{'paused':True,'days':{'2026-12-07':{'end_why':'a seat reached its stop'}}},at(12))[0],'idle')
+        w=D(st('session-stopped'),{'paused':True,'days':{'2026-12-07':{}}},at(10,d=8),hits={'g2':{}},rooms={'g1':'ok'})
+        self.assertEqual(w[0],'wait');self.assertIn('g2',w[1])
+        self.assertEqual(D(st('session-stopped'),{'paused':True,'days':{'2026-12-07':{}}},at(10,d=8)),('start',240))
+        self.assertEqual(D(st('stopped'),{},at(11))[0],'idle')
+
+    def test_daily_step_starts_ends_and_pauses(self):
+        import daily_run
+        from zoneinfo import ZoneInfo
+        tz=ZoneInfo('America/Los_Angeles');at=lambda h,m=0:__import__('datetime').datetime(2026,12,7,h,m,tzinfo=tz).timestamp()
+        calls=[]
+        with tempfile.TemporaryDirectory() as d:
+            op=Path(d)
+            run_state.write(op/'full-run.json',{'phase':'shifts-complete','max_shifts':1,'agents':{'g1':{'name':'g1','shift':1,'folder':d},'g2':{'name':'g2','shift':1,'folder':d}}})
+            run_state.write(op/'daily.json',{'paused':True})
+            def change(op_,state,names,minutes,reason):
+                calls.append(('change',tuple(names),minutes))
+                for n in names:state['agents'][n]['shift']+=1
+            with patch.object(daily_run,'op_dir',lambda r:op),patch.object(daily_run,'pinned',lambda:None),\
+                 patch.object(daily_run,'rooms_for',lambda s,n:({}, {'g1':1,'g2':1})),patch.object(full_run,'change',change),\
+                 patch.object(full_run,'indexes',lambda *x:None),patch.object(full_run,'pause_world',lambda p=True:calls.append(('pause',p))),\
+                 patch.object(full_run,'stop_client',lambda a:calls.append(('stop',a['name']))),\
+                 patch.object(daily_run,'watcher_alive',lambda r:False),patch.object(daily_run,'start_watcher',lambda o,r:calls.append(('watcher',))),\
+                 patch.object(daily_run,'alert',lambda *x:None),patch.object(daily_run,'server_watch',lambda *x:None),\
+                 patch.object(daily_run,'cli_versions',lambda:{'claude':'2.1.333'}):
+                self.assertEqual(daily_run.step('r','10:00-14:00',tz,True,now=at(10)),('start',240))
+                st=run_state.read(op/'full-run.json');self.assertEqual((st['phase'],st['max_shifts'],st['session_rule']),('running',2,True))
+                self.assertEqual(calls,[('change',('g1','g2'),240),('watcher',),('pause',False)])
+                calls.clear();self.assertEqual(daily_run.step('r','10:00-14:00',tz,True,now=at(14,2)),('end',))
+                self.assertEqual(calls,[('stop','g1'),('stop','g2'),('pause',True)])
+                self.assertEqual(run_state.read(op/'daily.json')['days']['2026-12-07']['end_why'],'ended at the window')
+                self.assertEqual(daily_run.step('r','10:00-14:00',tz,True,now=at(14,3))[0],'idle')
+
+    def test_server_watchdog_restarts_from_the_newest_save(self):
+        import daily_run
+        runs,alerts,pauses=[],[],[]
+        status=['down']
+        class R:
+            def __init__(s,rc=0):s.returncode=rc;s.stdout='';s.stderr=''
+        with tempfile.TemporaryDirectory() as d,patch.object(daily_run,'server_status',lambda:status[0]),\
+             patch.object(daily_run,'newest_save',lambda r:['/x/r-auto-03.zip',1000.0]),\
+             patch.object(daily_run.subprocess,'run',lambda args,**k:(runs.append(args[1:]),R())[1]),\
+             patch.object(daily_run,'alert',lambda op,k,m:alerts.append(k)),patch.object(full_run,'event',lambda *a,**k:None),\
+             patch.object(full_run,'pause_world',lambda p=True:pauses.append(p)):
+            daily={}
+            self.assertEqual(daily_run.server_watch(Path(d),'r',daily,'shifts-complete','2026-12-07',2000.0),('server','down',1))
+            self.assertEqual(runs,[])
+            self.assertEqual(daily_run.server_watch(Path(d),'r',daily,'shifts-complete','2026-12-07',2030.0),('server','down','restarted'))
+            self.assertEqual(runs,[['start','imac:/x/r-auto-03.zip']]);self.assertEqual(pauses,[True]);self.assertEqual(alerts,['server-restarted'])
+            status[0]='hung';runs.clear()
+            for i in range(9):daily_run.server_watch(Path(d),'r',daily,'running','2026-12-07',3000.0+i)
+            self.assertEqual(runs,[])
+            daily_run.server_watch(Path(d),'r',daily,'running','2026-12-07',3100.0)
+            self.assertEqual(runs,[['stop'],['start','imac:/x/r-auto-03.zip']]);self.assertEqual(pauses,[True])
+            daily['restarts'].append(dict(day='2026-12-07'))
+            status[0]='down';runs.clear()
+            for i in range(3):r=daily_run.server_watch(Path(d),'r',daily,'running','2026-12-07',4000.0+i)
+            self.assertEqual(r,('server','down','no restarts left today'));self.assertEqual(runs,[]);self.assertIn('server-restart-budget',alerts)
+            status[0]='up';self.assertIsNone(daily_run.server_watch(Path(d),'r',daily,'running','2026-12-07',5000.0))
+
+    def test_resume_starts_only_recorded_helpers_that_are_gone(self):
+        import resume_run
+        with tempfile.TemporaryDirectory() as d:
+            op=Path(d)
+            rows=[{'cwd':'/r','log':'/r/a.log','argv':['python3','tools/mt/autosave.py','watch','pub1']},
+                  {'cwd':'/r','log':'/dev/null','argv':['POG_FORCE=green','tools/score-loop.sh','/r/op/green','120','imac2']},
+                  {'cwd':'/r','log':'/r/b.log','argv':['python3','tools/mt/team_views.py','pub1','--every','5']}]
+            (op/'helpers.jsonl').write_text('\n'.join(json.dumps(r) for r in rows+[rows[0]])+'\nnot json\n')
+            run_state.write(op/'full-run.json',{'phase':'running'})
+            ps=['/opt/homebrew/bin/python3 tools/mt/autosave.py watch pub1','/bin/bash tools/score-loop.sh /r/op/green 120 imac2']
+            with patch.object(resume_run,'op_dir',lambda r:op),patch.object(resume_run,'running_commands',lambda:ps):
+                todo=resume_run.plan('pub1')
+            self.assertEqual([t['argv'][1] for t in todo],['tools/mt/team_views.py',str(resume_run.ROOT/'tools/mt/daily_run.py')])
+            self.assertEqual(resume_run.command_words(rows[1]['argv'])[0],'tools/score-loop.sh')
+            ws=json.dumps({'result':{'workspaces':[{'workspace_id':'w9','label':'player-of-games'},{'workspace_id':'w2','label':'x'}]}})
+            run_state.write(op/'full-env.json',{'HERDR_WORKSPACE_ID':'w5'})
+            class R:stdout=ws
+            with patch.object(resume_run.subprocess,'run',lambda *a,**k:R()):
+                self.assertEqual(resume_run.herdr_workspace(op,False)[0],True);self.assertEqual(run_state.read(op/'full-env.json')['HERDR_WORKSPACE_ID'],'w5')
+                ok,note=resume_run.herdr_workspace(op,True);self.assertTrue(ok);self.assertIn('w9',note)
+                self.assertEqual(run_state.read(op/'full-env.json')['HERDR_WORKSPACE_ID'],'w9')
+                self.assertIn('kept',resume_run.herdr_workspace(op,True)[1])
+            R.stdout=json.dumps({'result':{'workspaces':[{'workspace_id':'w2','label':'x'}]}});run_state.write(op/'full-env.json',{'HERDR_WORKSPACE_ID':'w5'})
+            with patch.object(resume_run.subprocess,'run',lambda *a,**k:R()):self.assertFalse(resume_run.herdr_workspace(op,True)[0])
+
+    def test_cli_versions_pinned_at_the_first_session(self):
+        import daily_run
+        alerts=[];v=[{'claude':'1','codex':'2'}]
+        with patch.object(daily_run,'cli_versions',lambda:v[0]),patch.object(daily_run,'alert',lambda op,k,m:alerts.append(m)):
+            daily={};self.assertEqual(daily_run.version_check(None,daily)[1],{});self.assertEqual(daily['pins'],{'claude':'1','codex':'2'})
+            v[0]={'claude':'1.1','codex':'2'};self.assertEqual(daily_run.version_check(None,daily)[1],{'claude':['1','1.1']})
+            self.assertEqual(alerts,['claude: 1 -> 1.1']);self.assertEqual(daily['pins']['claude'],'1')
+
+    def test_session_rule_stops_every_seat_and_pauses(self):
+        calls=[]
+        state={'phase':'running','agents':{'g1':{'name':'g1'},'g2':{'name':'g2'}}}
+        with tempfile.TemporaryDirectory() as d,patch.object(full_run,'stop_client',lambda a:calls.append(('stop',a['name']))),\
+             patch.object(full_run,'pause_world',lambda p=True:calls.append(('pause',p))),patch.object(full_run,'alert',lambda *x:None):
+            full_run.session_stop(Path(d),state,{'g2':{'reset':123.0}},100.0)
+        self.assertEqual(state['phase'],'session-stopped');self.assertEqual(state['session_stop']['until'],123.0)
+        self.assertTrue(all(a['held'] and a['completed'] and a['hold_reason']=='session' for a in state['agents'].values()))
+        self.assertEqual(calls,[('stop','g1'),('stop','g2'),('pause',True)])
+
     def test_quiet_watch_beats_alerts_once_and_resumes_when_clients_are_up(self):
         # (note-mt309-z17) the heartbeat each pass; a quiet pause alerts once; resume only with every unheld client live
         calls,alerts=[],[]

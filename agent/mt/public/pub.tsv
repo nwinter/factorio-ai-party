@@ -1,0 +1,8 @@
+# team	name	kind	route	model	effort	label	harness
+# (note-mt309-z19/z20) the public run: two agents a team, as r307/r308 ran pairs; Opus on claude-c, Astra in the POG Codex home, Neon in the green team home
+green	neon	agy	-	gemini-4-neon-medium	-	Gemini 4 Neon	Antigravity
+green	neon2	agy	-	gemini-4-neon-medium	-	Gemini 4 Neon	Antigravity
+yellow	astra	codex	codex	gpt-6.2-astra	low	GPT-6.2 Astra	Codex
+yellow	astra2	codex	codex	gpt-6.2-astra	low	GPT-6.2 Astra	Codex
+blue	opus	claude	claude-c	opus	high	Claude Opus 5.5	Claude Code
+blue	opus2	claude	claude-c	opus	high	Claude Opus 5.5	Claude Code

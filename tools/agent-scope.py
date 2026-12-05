@@ -147,7 +147,8 @@ def native_environment(env,folder,home,muse=False,codex=None):
         own=native/'home';(own/'Library').mkdir(parents=True,exist_ok=True,mode=0o700)
         if not (own/'Library/Keychains').is_symlink():(own/'Library/Keychains').symlink_to(home/'Library/Keychains')
         env.update(HOME=str(own),POG_MUSE_BIN=str(home/'.local/bin/muse'))
-    env.update(XDG_CONFIG_HOME=str(config),XDG_DATA_HOME=str(data),MUSE_NO_AUTO_UPDATE='1',TMPDIR=str(native)+'/',POG_SCOPE_ACTIVE='1')
+    env.update(XDG_CONFIG_HOME=str(config),XDG_DATA_HOME=str(data),MUSE_NO_AUTO_UPDATE='1',TMPDIR=str(native)+'/',POG_SCOPE_ACTIVE='1',
+               DISABLE_AUTOUPDATER='1')   # (note-mt309-z18) a player's client never updates itself mid-run
     if codex:
         assert (codex/'auth.json').is_file(),f'{codex} has no login: run CODEX_HOME={codex} codex login --device-auth once'
         env['CODEX_HOME']=str(codex)
