@@ -140,6 +140,47 @@ def publisher_env(video):
     return env
 
 
+def recover(op, run, state):
+    """(note-mt309-z27) `stop --keep-world` for a session whose supervisor is gone (a chonk crash): what its own stop
+    does, keeping the world. A leftover site publisher stops; the broadcast is completed on YouTube when it is live or
+    testing; OBS stops streaming, through a tunnel of its own; the site leaves this broadcast."""
+    from public_stream import obs_link, stop_leftover
+    receipt = dict(read(op/'broadcast.json'), session_privacy=state.get('privacy', 'unlisted'))
+    errors = []
+    if state.get('video') and state['video'] != receipt['id']:
+        errors.append(f"session broadcast {state['video']} is not op/broadcast.json's {receipt['id']}: complete it by hand")
+    stop_leftover(state.get('publisher_pid'), 'site/push_live.py', f'--team-run-id {run} ')
+    try:
+        api = LiveAPI()
+        if broadcast(api, receipt)['status']['lifeCycleStatus'] in ('live', 'testing'):
+            transition(api, receipt, 'complete', threading.Event())
+        state['lifecycle'] = broadcast(api, receipt)['status']['lifeCycleStatus']
+    except Exception as e:
+        errors.append('YouTube completion: '+(str(e) or type(e).__name__))
+    try:
+        with obs_link() as obs:
+            if obs.call('GetStreamStatus')['outputActive']:
+                obs.call('StopStream')
+            for _ in range(30):
+                if not obs.call('GetStreamStatus')['outputActive']:
+                    break
+                time.sleep(1)
+            else:
+                raise RuntimeError('OBS still streaming')
+    except Exception as e:
+        errors.append('OBS stop: '+(str(e) or type(e).__name__))
+    try:
+        if owns_site(site_state(), receipt['id']):
+            subprocess.run(publisher_command(run, op, off=True), env=publisher_env(receipt['id']), check=True, timeout=40)
+    except Exception as e:
+        errors.append('site off: '+(str(e) or type(e).__name__))
+    write(op/'stream-hold.json', dict(keep_world=True, at=time.time(), reason='supervisor gone: stopped by recover'))
+    state.update(phase='stopped' if not errors else 'needs-review', ended=time.time(), errors=errors,
+                 recovered=time.time())
+    write(op/'public-session.json', state)
+    return state
+
+
 def supervise(run, minutes, run_mode='test', public=False, closed_drill=False):
     pinned()
     op = ROOT/'runs'/run/'op'
@@ -359,7 +400,15 @@ def main():
                 write(op/'stream-hold.json',dict(keep_world=True,at=time.time(),reason='operator stream maintenance'))
             os.kill(state['pid'],signal.SIGTERM)
         elif state.get('phase') not in ('stopped','needs-review'):
-            raise SystemExit('owner not running: inspect receipt and stop explicitly')
+            # (note-mt309-z27) the supervisor is gone without its stop (chonk crashed)
+            if not a.keep_world:
+                raise SystemExit(f'session supervisor {state.get("pid")} is gone: stop it with --keep-world '
+                                 '(then stop-mt by itself if the world should stop too)')
+            print(f'session supervisor {state.get("pid")} is gone: stopping what it left', flush=True)
+            state = recover(op, a.run, state)
+            print(json.dumps(state), flush=True)
+            if state['errors']:
+                raise SystemExit('; '.join(state['errors']))
     else:
         if not a.execute:
             end = 'until explicit stop; agent shifts leave the broadcast running' if a.run_mode=='full' else f'for {a.minutes} minutes, then stop/save'
