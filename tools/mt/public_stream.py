@@ -248,7 +248,8 @@ def supervise(op, run):
         with (op/'memory-watch.log').open('a') as log:
             memory=subprocess.Popen([sys.executable,str(HERE/'stream_memory.py'),str(op)],stdout=log,stderr=subprocess.STDOUT)
         receipt.update(phase='ready', overlay=f'http://127.0.0.1:{port}/', camera=CAMERA, scene=SCENE,
-                       streaming=False, recording_active=True)
+                       streaming=False, recording_active=True, tunnel_pid=tunnel.pid, relay_pid=relay.pid,
+                       archivist_pid=archivist.pid, memory_pid=memory.pid)
         receipt['audio']['tts'] = overlay.audio.backend
         write(statefile, receipt)
         print('READY: public overlay, one camera, mt-stream scene, recording; OBS streaming is OFF', flush=True)
@@ -396,6 +397,7 @@ def supervise(op, run):
             recovery.run('overlay', lambda: require(now-overlay.snapshot().get('now', 0)<30, 'overlay poll stalled'),
                          lambda: None, grace=30)
             receipt.update(heartbeat=now, tunnel_pid=tunnel.pid, relay_pid=relay.pid,
+                           archivist_pid=archivist.pid, memory_pid=memory.pid,
                            health={'wire':wire_ok,'obs':bool(obs_ok),'camera':bool(cam_ok)})
             write(statefile, receipt)
     except Exception as e:
@@ -455,6 +457,91 @@ def supervise(op, run):
         lock.close()
 
 
+def process_is(pid, *marks):
+    """True when pid runs and its command line holds every mark (a leftover of a supervisor that is gone)."""
+    if not isinstance(pid, int) or pid <= 1:
+        return False
+    ps = subprocess.run(['ps', '-p', str(pid), '-o', 'command='], capture_output=True, text=True).stdout
+    return bool(ps.strip()) and all(m in ps for m in marks)
+
+
+def stop_leftover(pid, *marks, wait=10):
+    """SIGTERM a leftover child (by pid, after process_is), SIGKILL after `wait` s. True when one was stopped."""
+    if not process_is(pid, *marks):
+        return False
+    os.kill(pid, signal.SIGTERM)
+    for _ in range(int(wait * 2)):
+        if not process_is(pid, *marks):
+            return True
+        time.sleep(.5)
+    os.kill(pid, signal.SIGKILL)
+    return True
+
+
+class obs_link:
+    """(note-mt309-z27) OBS's websocket for a stop whose supervisor is gone, through a tunnel of its own: the
+    supervisor's tunnel died with it."""
+    def __enter__(self):
+        self.tunnel = subprocess.Popen(SSH + ['-N', '-o', 'ExitOnForwardFailure=yes', '-L', '127.0.0.1:4458:127.0.0.1:4455', 'pogwin'])
+        self.obs = OBS(port=4458)
+        for _ in range(60):
+            if self.tunnel.poll() is not None:
+                raise RuntimeError('OBS tunnel exited (is 127.0.0.1:4458 still held?)')
+            try:
+                self.obs.call('GetVersion')
+                return self.obs
+            except Exception:
+                time.sleep(.5)
+        raise RuntimeError('OBS does not answer through the tunnel')
+
+    def __exit__(self, *exc):
+        try:
+            self.obs.close()
+        finally:
+            terminate(self.tunnel)
+
+
+def recover(op, run, receipt):
+    """(note-mt309-z27) `stop` for a staging whose supervisor is gone (a chonk crash): what its own cleanup does.
+    Its leftover children stop; then OBS's recording stops and its scene, folder and split settings come back; the
+    pogwin camera stops; and the archive moves the closed segments. OBS must not be streaming (stop the session
+    first)."""
+    pinned()
+    LOCK.parent.mkdir(parents=True, exist_ok=True)
+    lock = LOCK.open('a+')
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    statefile = op / 'public-stream.json'
+    stopped = [k for k, marks, wait in (('memory_pid', ('stream_memory.py', str(op)), 10),
+                                        ('archivist_pid', ('stream_recordings.py', str(op)), 660),
+                                        ('relay_pid', ('ssh', 'pogwin'), 10), ('tunnel_pid', ('ssh', 'pogwin'), 10))
+               if stop_leftover(receipt.get(k), *marks, wait=wait)]
+    errors = {}
+    with obs_link() as obs:
+        if obs.call('GetStreamStatus')['outputActive']:
+            raise SystemExit(f'OBS is live: run public_session.py stop {run} --keep-world first')
+        try:
+            restore_obs(obs, receipt)
+            if receipt.get('previous_record_directory') and not obs.call('GetRecordStatus')['outputActive']:
+                obs.call('SetRecordDirectory', {'recordDirectory': receipt['previous_record_directory']})
+                split_settings(obs, receipt.get('previous_split_settings', {}))
+        except Exception as e:
+            errors['cleanup_error'] = f'OBS cleanup: {e}'
+    try:
+        remote_camera('stop')
+    except Exception as e:
+        errors['cleanup_camera_error'] = str(e)
+    if receipt.get('record_directory'):
+        try:
+            from stream_recordings import archive
+            archive(op, run)
+        except Exception as e:
+            errors['cleanup_archive_error'] = str(e)
+    receipt.update(errors, phase='stopped', stopped=time.time(), recovered=dict(at=time.time(), leftovers=stopped))
+    write(statefile, receipt)
+    lock.close()
+    return receipt
+
+
 def owned(receipt, run):
     if receipt.get('run') != run or receipt.get('root') != str(ROOT):
         return False
@@ -499,6 +586,10 @@ def main():
                 time.sleep(.5)
             else:
                 raise SystemExit('public stream cleanup still running; inspect public-stream.log')
+        elif receipt.get('run') == a.run and receipt.get('root') == str(ROOT) and receipt.get('phase') in ('starting', 'ready'):
+            # (note-mt309-z27) the supervisor is gone without its cleanup (chonk crashed): do that cleanup here
+            print(f'public stream supervisor {receipt.get("pid")} is gone: stopping what it left', flush=True)
+            recover(op, a.run, receipt)
         final = json.loads(path.read_text()) if path.exists() else {}
         if any(key.startswith('cleanup_') and value for key,value in final.items()):
             raise SystemExit(f'public supervisor exited with cleanup errors; inspect {path}')

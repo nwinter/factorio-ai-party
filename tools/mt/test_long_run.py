@@ -331,6 +331,110 @@ class Shifts(unittest.TestCase):
         receipt['session_privacy']='public'
         self.assertEqual(public_session.broadcast(api,receipt)['status']['privacyStatus'],'public')
 
+    def test_completed_broadcast_refused_with_one_line(self):
+        # (pubck, note-mt309-z26) B on the broadcast C had completed: needs-review with an empty error and alert
+        import os
+        line='broadcast v is complete on YouTube and cannot go live again: create a new broadcast (command A)'
+        row=lambda status:{'items':[dict(status=dict(privacyStatus='unlisted',lifeCycleStatus=status),contentDetails=dict(boundStreamId='s'))]}
+        receipt=dict(id='v',stream_id='s')
+        self.assertIsNone(public_session.go_live_refusal(row('ready')['items'][0],receipt))
+        self.assertEqual(public_session.go_live_refusal(row('complete')['items'][0],receipt),line)
+        api=unittest.mock.Mock();api.call.return_value=row('complete')
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);op=root/'runs'/'ck'/'op';op.mkdir(parents=True);wake=root/'wake.jsonl'
+            (op/'broadcast.json').write_text(json.dumps(dict(id='v',stream_id='s',bound=True,request=dict(status=dict(privacyStatus='unlisted')))))
+            (op/'public-stream.json').write_text(json.dumps(dict(phase='ready',run='ck',root=str(root),overlay='http://127.0.0.1:8790/')))
+            (op/'streams.txt').write_text('green x\n');(op/'teams.tsv').write_text('green\tneon\n')
+            env=dict(os.environ,POG_OPERATOR_WAKE=str(wake),MT_DIR='/Users/owner/pog-mt21',MT_EXPECT_VERSION='2.1.24')
+            obs=unittest.mock.Mock(side_effect=AssertionError('OBS touched'))
+            # the start command: refused before the supervisor starts
+            with patch.dict(os.environ,env),patch.object(public_session,'ROOT',root),patch.object(public_session,'LiveAPI',return_value=api),\
+                 patch.object(public_session,'OBS',obs),patch.object(public_session.subprocess,'Popen',side_effect=AssertionError('supervisor started')),\
+                 patch.object(sys,'argv',['public_session','start','ck','--run-mode','full','--execute']):
+                with self.assertRaises(SystemExit) as stop:public_session.main()
+            self.assertEqual(str(stop.exception),line)
+            alerts=[json.loads(l) for l in (op/'alerts.jsonl').read_text().splitlines()]
+            self.assertEqual([(a['event'],a['detail']) for a in alerts],[('broadcast-cannot-go-live',line)])
+            self.assertIn(line,wake.read_text())
+            # the supervisor: the same line, before OBS, in the state and the alert
+            with patch.dict(os.environ,env),patch.object(public_session,'ROOT',root),patch.object(public_session,'LiveAPI',return_value=api),\
+                 patch.object(public_session,'OBS',obs),patch.object(public_session,'pinned'),patch.object(public_session.fcntl,'flock'),\
+                 patch.object(public_session,'site_state',return_value={}),patch('builtins.print'):
+                public_session.supervise('ck',40,'full')
+            obs.assert_not_called()
+            state=json.loads((op/'public-session.json').read_text())
+            self.assertEqual((state['phase'],state['errors']),('needs-review',[line]))
+            alerts=[json.loads(l) for l in (op/'alerts.jsonl').read_text().splitlines()]
+            self.assertEqual((alerts[-1]['event'],alerts[-1]['detail']),('broadcast-failed-world-retained',line))
+
+    def test_stops_handle_a_dead_supervisor(self):
+        # (note-mt309-z27) after a chonk crash in a session both supervisors and their tunnel are gone: the two stops
+        # complete the broadcast, stop OBS streaming and recording, restore OBS, stop the camera and archive
+        import contextlib,os,public_stream
+        class FakeOBS:
+            def __init__(self,streaming=True,recording=True):
+                self.s={'stream':streaming,'record':recording,'scene':'mt-stream'};self.calls=[]
+            def call(self,name,data=None):
+                self.calls.append((name,data))
+                if name=='GetStreamStatus':return {'outputActive':self.s['stream']}
+                if name=='GetRecordStatus':return {'outputActive':self.s['record']}
+                if name=='GetCurrentProgramScene':return {'currentProgramSceneName':self.s['scene']}
+                if name=='StopStream':self.s['stream']=False
+                if name=='StopRecord':self.s['record']=False;return {'outputPath':'D:/x.mkv'}
+                if name=='SetCurrentProgramScene':self.s['scene']=data['sceneName']
+                return {}
+        status={'v':'live'}
+        def youtube(method,url,*a,**k):
+            if method=='POST':status['v']='complete';return {}
+            if 'liveStreams' in url:return {'items':[{'status':{'streamStatus':'active'}}]}
+            return {'items':[dict(status=dict(privacyStatus='unlisted',lifeCycleStatus=status['v']),contentDetails=dict(boundStreamId='s'))]}
+        api=unittest.mock.Mock();api.call.side_effect=youtube
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);op=root/'runs'/'ck'/'op';op.mkdir(parents=True)
+            (op/'broadcast.json').write_text(json.dumps(dict(id='v',stream_id='s',bound=True)))
+            (op/'public-session.json').write_text(json.dumps(dict(pid=999999,run='ck',video='v',phase='live',privacy='unlisted',publisher_pid=None)))
+            (op/'public-stream.json').write_text(json.dumps(dict(pid=999999,run='ck',root=str(root),phase='ready',record_started=True,
+                previous_scene='stream',previous_record_directory='D:/pog/recordings',record_directory='D:/pog/mt-stream21/recordings/ck',
+                previous_split_settings={'RecSplitFileTime':'15'},tunnel_pid=None,relay_pid=None,archivist_pid=None,memory_pid=None)))
+            obs=FakeOBS()
+            link=contextlib.contextmanager(lambda:(yield obs))
+            ran=[]
+            with patch.object(public_session,'ROOT',root),patch.object(public_session,'LiveAPI',return_value=api),\
+                 patch.object(public_session,'owned_pid',return_value=False),patch.object(public_stream,'obs_link',link),patch.object(public_session,'site_state',return_value={'mode':'team-tests','stream':{'youtube_video_id':'v'}}),\
+                 patch.object(public_session.subprocess,'run',side_effect=lambda cmd,**k:ran.append(cmd)),patch('builtins.print'):
+                with patch.object(sys,'argv',['public_session','stop','ck']),self.assertRaises(SystemExit) as refused:public_session.main()
+                self.assertIn('--keep-world',str(refused.exception))
+                with patch.object(sys,'argv',['public_session','stop','ck','--keep-world']):public_session.main()
+            state=json.loads((op/'public-session.json').read_text())
+            self.assertEqual((state['phase'],state['errors'],state['lifecycle']),('stopped',[],'complete'))
+            self.assertIn(('StopStream',None),obs.calls);self.assertFalse(obs.s['stream'])
+            self.assertTrue(any('--team-tests-off' in c for c in ran))
+            self.assertTrue(json.loads((op/'stream-hold.json').read_text())['keep_world'])
+            # the stream stop: refused while OBS streams, then the staging's own cleanup
+            camera,archive=unittest.mock.Mock(),unittest.mock.Mock()
+            def stream_stop(o):
+                with patch.object(public_stream,'ROOT',root),patch.object(public_stream,'LOCK',root/'lock'),patch.object(public_stream,'pinned'),\
+                     patch.object(public_stream,'obs_link',contextlib.contextmanager(lambda:(yield o))),\
+                     patch.object(public_stream,'remote_camera',camera),patch('stream_recordings.archive',archive),\
+                     patch.object(sys,'argv',['public_stream','stop','ck']),patch('builtins.print'):
+                    public_stream.main()
+            with self.assertRaises(SystemExit) as live:stream_stop(FakeOBS(streaming=True))
+            self.assertIn('public_session.py stop ck --keep-world',str(live.exception))
+            stream_stop(obs)
+            final=json.loads((op/'public-stream.json').read_text())
+            self.assertEqual(final['phase'],'stopped');self.assertIn('recovered',final)
+            self.assertFalse([k for k in final if k.startswith('cleanup_')])
+            self.assertFalse(obs.s['record']);self.assertEqual(obs.s['scene'],'stream')
+            self.assertIn(('SetRecordDirectory',{'recordDirectory':'D:/pog/recordings'}),obs.calls)
+            camera.assert_called_once_with('stop');archive.assert_called_once_with(op,'ck')
+            # a stopped staging is left alone
+            camera.reset_mock();stream_stop(obs);camera.assert_not_called()
+        # leftovers are stopped by pid only when the command line still matches
+        with patch.object(public_stream.subprocess,'run',return_value=unittest.mock.Mock(stdout='/usr/bin/python3 stream_recordings.py /runs/ck/op\n')):
+            self.assertTrue(public_stream.process_is(1234,'stream_recordings.py','/runs/ck/op'))
+            self.assertFalse(public_stream.process_is(1234,'stream_memory.py'))
+            self.assertFalse(public_stream.process_is(None,'x'))
+
     def test_launch_bounds(self):
         with patch.object(sys,'argv',['launch','test','91']),self.assertRaises(AssertionError):launch.main()
         with patch.object(sys,'argv',['public_session','start','test','--minutes','91']),self.assertRaises(AssertionError):public_session.main()
