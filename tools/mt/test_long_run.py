@@ -331,6 +331,42 @@ class Shifts(unittest.TestCase):
         receipt['session_privacy']='public'
         self.assertEqual(public_session.broadcast(api,receipt)['status']['privacyStatus'],'public')
 
+    def test_completed_broadcast_refused_with_one_line(self):
+        # (pubck, note-mt309-z26) B on the broadcast C had completed: needs-review with an empty error and alert
+        import os
+        line='broadcast v is complete on YouTube and cannot go live again: create a new broadcast (command A)'
+        row=lambda status:{'items':[dict(status=dict(privacyStatus='unlisted',lifeCycleStatus=status),contentDetails=dict(boundStreamId='s'))]}
+        receipt=dict(id='v',stream_id='s')
+        self.assertIsNone(public_session.go_live_refusal(row('ready')['items'][0],receipt))
+        self.assertEqual(public_session.go_live_refusal(row('complete')['items'][0],receipt),line)
+        api=unittest.mock.Mock();api.call.return_value=row('complete')
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);op=root/'runs'/'ck'/'op';op.mkdir(parents=True);wake=root/'wake.jsonl'
+            (op/'broadcast.json').write_text(json.dumps(dict(id='v',stream_id='s',bound=True,request=dict(status=dict(privacyStatus='unlisted')))))
+            (op/'public-stream.json').write_text(json.dumps(dict(phase='ready',run='ck',root=str(root),overlay='http://127.0.0.1:8790/')))
+            (op/'streams.txt').write_text('green x\n');(op/'teams.tsv').write_text('green\tneon\n')
+            env=dict(os.environ,POG_OPERATOR_WAKE=str(wake),MT_DIR='/Users/owner/pog-mt21',MT_EXPECT_VERSION='2.1.24')
+            obs=unittest.mock.Mock(side_effect=AssertionError('OBS touched'))
+            # the start command: refused before the supervisor starts
+            with patch.dict(os.environ,env),patch.object(public_session,'ROOT',root),patch.object(public_session,'LiveAPI',return_value=api),\
+                 patch.object(public_session,'OBS',obs),patch.object(public_session.subprocess,'Popen',side_effect=AssertionError('supervisor started')),\
+                 patch.object(sys,'argv',['public_session','start','ck','--run-mode','full','--execute']):
+                with self.assertRaises(SystemExit) as stop:public_session.main()
+            self.assertEqual(str(stop.exception),line)
+            alerts=[json.loads(l) for l in (op/'alerts.jsonl').read_text().splitlines()]
+            self.assertEqual([(a['event'],a['detail']) for a in alerts],[('broadcast-cannot-go-live',line)])
+            self.assertIn(line,wake.read_text())
+            # the supervisor: the same line, before OBS, in the state and the alert
+            with patch.dict(os.environ,env),patch.object(public_session,'ROOT',root),patch.object(public_session,'LiveAPI',return_value=api),\
+                 patch.object(public_session,'OBS',obs),patch.object(public_session,'pinned'),patch.object(public_session.fcntl,'flock'),\
+                 patch.object(public_session,'site_state',return_value={}),patch('builtins.print'):
+                public_session.supervise('ck',40,'full')
+            obs.assert_not_called()
+            state=json.loads((op/'public-session.json').read_text())
+            self.assertEqual((state['phase'],state['errors']),('needs-review',[line]))
+            alerts=[json.loads(l) for l in (op/'alerts.jsonl').read_text().splitlines()]
+            self.assertEqual((alerts[-1]['event'],alerts[-1]['detail']),('broadcast-failed-world-retained',line))
+
     def test_launch_bounds(self):
         with patch.object(sys,'argv',['launch','test','91']),self.assertRaises(AssertionError):launch.main()
         with patch.object(sys,'argv',['public_session','start','test','--minutes','91']),self.assertRaises(AssertionError):public_session.main()

@@ -47,6 +47,18 @@ def broadcast(api, receipt):
     return row
 
 
+GO_LIVE = ('ready', 'created', 'testing')
+
+
+def go_live_refusal(row, receipt):
+    """(pubck, note-mt309-z26) None when YouTube can take this broadcast live, else one line naming it, its status and
+    the fix. A broadcast goes live once: after a stop it is complete, and a later start needs a new one."""
+    status = row['status']['lifeCycleStatus']
+    if status in GO_LIVE:
+        return None
+    return f"broadcast {receipt['id']} is {status} on YouTube and cannot go live again: create a new broadcast (command A)"
+
+
 def transition(api, receipt, target, stop):
     if broadcast(api, receipt)['status']['lifeCycleStatus'] == target:
         return
@@ -152,14 +164,17 @@ def supervise(run, minutes, run_mode='test', public=False, closed_drill=False):
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
-    api, obs, publisher = LiveAPI(), OBS(port=4458, timeout=8), None
+    api, obs, publisher = LiveAPI(), None, None
     started_obs = False
     errors = []
     try:
+        refusal = go_live_refusal(broadcast(api,receipt), receipt)
+        if refusal:
+            raise RuntimeError(refusal)
+        obs = OBS(port=4458, timeout=8)
         assert not obs.call('GetStreamStatus')['outputActive'], 'OBS already streaming'
-        assert obs.call('GetCurrentProgramScene')['currentProgramSceneName'] == 'mt-stream'
+        assert obs.call('GetCurrentProgramScene')['currentProgramSceneName'] == 'mt-stream', 'OBS is not on the mt-stream scene'
         assert obs.call('GetRecordStatus')['outputActive'], 'staged recording is not active'
-        assert broadcast(api,receipt)['status']['lifeCycleStatus'] in ('ready','created','testing')
         started_obs = True
         obs.call('StartStream')
         transition(api,receipt,'testing',stop)
@@ -258,8 +273,8 @@ def supervise(run, minutes, run_mode='test', public=False, closed_drill=False):
             state['heartbeat'] = time.time()
             write(statefile,state)
     except Exception as e:
-        errors.append(str(e))
-        print('session:',str(e),flush=True)
+        errors.append(str(e) or type(e).__name__)
+        print('session:',errors[-1],flush=True)
     finally:
         state['phase'] = 'stopping'
         write(statefile,state)
@@ -352,6 +367,13 @@ def main():
             return
         if statefile.exists() and owned_pid(read(statefile).get('pid'),a.run):
             raise SystemExit('session already running')
+        # (note-mt309-z26) refuse a broadcast YouTube will not take live before the supervisor or OBS is touched
+        receipt = dict(read(op/'broadcast.json'), session_privacy='public' if a.public else 'unlisted')
+        refusal = go_live_refusal(broadcast(LiveAPI(), receipt), receipt)
+        if refusal:
+            from run_state import alert
+            alert(op, 'broadcast-cannot-go-live', refusal)
+            raise SystemExit(refusal)
         if (op/'stream-hold.json').exists():
             (op/'stream-hold.json').unlink()
         with (op/'public-session.log').open('a') as log:
