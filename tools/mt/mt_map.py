@@ -627,6 +627,56 @@ def cmd_contacts(a):
 # removes natural oil within oil_clear of each start). Fair when every bound in natural_verdict holds.
 ORES = ("iron-ore", "copper-ore", "coal", "stone")
 OIL_R = 900
+
+
+def oil_reach(spawns, centre, oil_clear=None):
+    """(note-mt309-z25) (clear distance D, reach): natural oil fields are cleared whole within D of each start; chunks
+    are made and oil read out to the reach from the middle. With D given the reach is the ring radius + D + 64 (at least
+    OIL_R), so the clearing covers every direction round each start; without it, the build as before (D 1.6 x the ring
+    radius, at least 500, and the reach OIL_R)."""
+    ring = max(math.dist(sp, centre) for sp in spawns)
+    if not oil_clear:
+        return max(1.6 * ring, 500), OIL_R
+    return oil_clear, max(OIL_R, math.ceil(ring + oil_clear + 64))
+
+
+# (note-mt309-z25) the built map's terrain for map_picture.py: water per BxB block (a digit, tenths of the block) and
+# the main ore per chunk (a letter, or '.' under 32 tiles), one band of rows a call; and the nests in the area.
+LUA_GRID = r"""
+local s=game.surfaces.nauvis local P=helpers.json_to_table(%s) local rows={}
+local ores={{"iron-ore","i"},{"copper-ore","c"},{"coal","k"},{"stone","s"},{"uranium-ore","u"}}
+for r=P.r0,P.r1-1 do local row={} local y=P.y0+r*P.b
+  for c=0,P.n-1 do local x=P.x0+c*P.b local area={{x,y},{x+P.b,y+P.b}}
+    if P.kind=="water" then local w=s.count_tiles_filtered{area=area,collision_mask="water_tile"}
+      row[#row+1]=string.char(48+math.floor(w*9/(P.b*P.b)+0.5))
+    else local best,bn="." ,31 for _,o in ipairs(ores) do local k=s.count_entities_filtered{area=area,name=o[1]} if k>bn then best,bn=o[2],k end end
+      row[#row+1]=best end end
+  rows[#rows+1]=table.concat(row) end
+rcon.print(table.concat(rows,"/"))
+"""
+LUA_NESTS = r"""
+local s=game.surfaces.nauvis local P=helpers.json_to_table(%s) local out={}
+for _,e in pairs(s.find_entities_filtered{area={{P.x0,P.y0},{P.x1,P.y1}},type="unit-spawner"}) do out[#out+1]={math.floor(e.position.x),math.floor(e.position.y)} end
+rcon.print(helpers.table_to_json(out))
+"""
+
+
+def read_grid(op, centre, reach):
+    """The generated square round the middle as map_picture.py reads it: water at 8 tiles, ores per chunk, nests."""
+    one = lambda code, spec: " ".join(l.strip() for l in (code % ("[==[" + json.dumps(spec) + "]==]")).splitlines() if l.strip())
+    cx, cy = math.floor(centre[0] / 32), math.floor(centre[1] / 32)
+    k = math.ceil(reach / 32)
+    x0, y0, size = (cx - k) * 32, (cy - k) * 32, (2 * k + 1) * 32
+    out = {"x0": x0, "y0": y0, "size": size}
+    for kind, b, band in (("water", 8, 24), ("ore", 32, 8)):
+        n, rows = size // b, []
+        for r0 in range(0, n, band):
+            got = op.lua("/silent-command " + one(LUA_GRID, {"kind": kind, "b": b, "x0": x0, "y0": y0, "n": n, "r0": r0, "r1": min(n, r0 + band)}))
+            rows += got.strip().split("/")
+        assert len(rows) == n and all(len(r) == n for r in rows), f"{kind} grid: {len(rows)} rows"
+        out[kind] = {"block": b, "rows": rows}
+    out["nests"] = json.loads(op.lua("/silent-command " + one(LUA_NESTS, {"x0": x0, "y0": y0, "x1": x0 + size, "y1": y0 + size})))
+    return out
 LUA_NATURAL = r"""
 local s=game.surfaces.nauvis local P=helpers.json_to_table(%s) local out={starts={},oil={}}
 local function dist(a,b) return math.sqrt((a.x-b.x)^2+(a.y-b.y)^2) end
@@ -757,7 +807,7 @@ def cmd_natural_search(a):
     lay = layout(3, a.distance, a.planet_ring, ["green", "yellow", "blue"], "away", False)
     spawns = [tuple(t["spawns"]["nauvis"]) for t in lay["teams"]]
     centre = sum(x for x, _ in spawns) / 3, sum(y for _, y in spawns) / 3
-    oil_clear = max(1.6 * math.dist(spawns[0], centre), 500)
+    oil_clear, reach = oil_reach(spawns, centre, a.oil_clear)
     for seed in seeds:
         d = os.path.join(out_dir, str(seed)); os.makedirs(d, exist_ok=True)
         mgs = natural_mgs(lay, base, seed, a.natural_enemy_frequency)
@@ -775,8 +825,8 @@ def cmd_natural_search(a):
             op = op_from(a); t1 = time.time()
             op.call("mt_setup", {"teams": [{"name": t["name"], "spawns": {"nauvis": t["spawns"]["nauvis"]}} for t in lay["teams"]],
                                  "create_surfaces": False})
-            op.call("mt_generate", {"surface": "nauvis", "position": [round(centre[0]), round(centre[1])], "radius": math.ceil(OIL_R / 32)})
-            spec = json.dumps({"starts": [[t["name"], *t["spawns"]["nauvis"]] for t in lay["teams"]], "oil_r": OIL_R})
+            op.call("mt_generate", {"surface": "nauvis", "position": [round(centre[0]), round(centre[1])], "radius": math.ceil(reach / 32)})
+            spec = json.dumps({"starts": [[t["name"], *t["spawns"]["nauvis"]] for t in lay["teams"]], "oil_r": reach})
             got = json.loads(op.lua("/silent-command " + " ".join(l.strip() for l in (LUA_NATURAL % ("[==[" + spec + "]==]")).splitlines() if l.strip())))
             c, _ = op.call("mt_corridor", {"surface": "nauvis", "nest_margin": 64, "margin": 300, "water": True})
             open64 = [x.split(":")[0] for x in c["pairs"] if x.split(": ", 1)[1].startswith("open path")]
@@ -831,11 +881,13 @@ def cmd_natural_build(a):
     seed = a.seeds[0]
     sh = os.path.join(HERE, "imac_mt.sh")
     out_dir = os.path.join(a.dir, "natural", str(seed)); rd = f"{a.mt_dir}/natural/{seed}"
+    if a.tag:   # (note-mt309-z25) a trial build's files in their own folder, beside the seed's
+        out_dir = os.path.join(out_dir, a.tag); os.makedirs(out_dir, exist_ok=True)
     lay = layout(3, a.distance, a.planet_ring, ["green", "yellow", "blue"], "away", False)
     spawns = [tuple(t["spawns"]["nauvis"]) for t in lay["teams"]]
     centre = sum(x for x, _ in spawns) / 3, sum(y for _, y in spawns) / 3
-    oil_clear = max(1.6 * math.dist(spawns[0], centre), 500)
-    spec = json.dumps({"starts": [[t["name"], *t["spawns"]["nauvis"]] for t in lay["teams"]], "oil_r": OIL_R})
+    oil_clear, reach = oil_reach(spawns, centre, a.oil_clear)
+    spec = json.dumps({"starts": [[t["name"], *t["spawns"]["nauvis"]] for t in lay["teams"]], "oil_r": reach})
     probe = lambda op: json.loads(op.lua("/silent-command " + " ".join(l.strip() for l in (LUA_NATURAL % ("[==[" + spec + "]==]")).splitlines() if l.strip())))
     subprocess.run([sh, "stop"], check=False, capture_output=True)
     r = subprocess.run([sh, "start", f"imac:{rd}/map.zip"], capture_output=True, text=True)
@@ -844,7 +896,9 @@ def cmd_natural_build(a):
         op = op_from(a)
         op.call("mt_setup", {"teams": [{"name": t["name"], "spawns": {"nauvis": t["spawns"]["nauvis"]}} for t in lay["teams"]],
                              "create_surfaces": False})
-        op.call("mt_generate", {"surface": "nauvis", "position": [round(centre[0]), round(centre[1])], "radius": math.ceil(OIL_R / 32)})
+        t0 = time.time()
+        op.call("mt_generate", {"surface": "nauvis", "position": [round(centre[0]), round(centre[1])], "radius": math.ceil(reach / 32)})
+        gen_s = round(time.time() - t0, 1)
         before = probe(op)
         factors = build_factors(before["starts"])
         bspec = json.dumps({"starts": [[t["name"], *t["spawns"]["nauvis"]] for t in lay["teams"]], "oil_clear": oil_clear,
@@ -865,6 +919,8 @@ def cmd_natural_build(a):
         sc = shared.get("centre")
         other = [p for p in after["oil"] if not sc or math.dist(p, (sc["x"], sc["y"])) > 40]
         nearest_other = [round(min((math.dist(p, sp) for p in other), default=0)) or None for sp in spawns]
+        grid = read_grid(op, centre, reach)
+        json.dump(grid, open(os.path.join(out_dir, "grid.json"), "w"))
         # (pubt1) start-mt.sh's full mode needs one setup player per force: the joins (cmd_join) on this running world
         json.dump(lay, open(os.path.join(out_dir, "layout.json"), "w"), indent=1)
         import copy as _copy
@@ -877,13 +933,19 @@ def cmd_natural_build(a):
         op.lua(f'/silent-command game.server_save("{save}") rcon.print("saved")')
         time.sleep(5)
         ssh(a.client_host, f"ls -la '{a.mt_dir}/data/saves/{save}.zip'")
+        from autosave import stalls
+        log = subprocess.run(["ssh", "-o", "BatchMode=yes", a.client_host, f"cat '{a.mt_dir}/server.out'"], capture_output=True, text=True).stdout
+        stall = [x for x in stalls(log) if x[0] == save + ".zip"]
         subprocess.run(["scp", "-q", f"{a.client_host}:{a.mt_dir}/data/saves/{save}.zip", os.path.join(out_dir, "test-map.zip")], check=True)
         row = dict(seed=seed, factors=factors, built=built, build_s=took, verdict_ok=ok, why=why, adjust_left=adjust, setup_players=joined,
                    acceptance=accept or "pass", open64=open64, shared_oil_distance=shared_d, nearest_other_oil=nearest_other,
+                   oil_clear=round(oil_clear), reach=reach, generate_s=gen_s, save_stall_s=stall[-1][1] if stall else None,
+                   oil_before=before["oil"], oil_after=after["oil"],
                    before=before["starts"], after=after["starts"], save=os.path.join(out_dir, "test-map.zip"))
         json.dump(row, open(os.path.join(out_dir, "build.json"), "w"), indent=1)
         print(json.dumps({k: row[k] for k in ("seed", "factors", "built", "build_s", "verdict_ok", "why", "adjust_left", "acceptance",
-                                               "open64", "shared_oil_distance", "nearest_other_oil", "save")}), flush=True)
+                                               "open64", "shared_oil_distance", "nearest_other_oil", "oil_clear", "reach", "generate_s",
+                                               "save_stall_s", "save")}), flush=True)
     finally:
         subprocess.run([sh, "stop"], check=False, capture_output=True)
 
@@ -926,6 +988,8 @@ def main():
         p.add_argument("--humans", action="store_true", help="layout, create: with the human team (HUMAN_TEAM)")
         p.add_argument("--human-factor", type=float, default=HUMAN_FACTOR)
         p.add_argument("--count", type=int, default=40, help="natural-search: random seeds when --seeds is empty")
+        p.add_argument("--oil-clear", type=float, help="natural-search/build: clear natural oil fields within this of each start (default 1.6 x the ring radius)")
+        p.add_argument("--tag", help="natural-build: write the build's files in natural/SEED/TAG (a trial)")
     a = ap.parse_args()
     if os.environ.get('POG_CLAIM_OWNER') and a.cmd in ('setup','assign','join','chart-test','seed-search','add-humans','natural-search','natural-build'):
         from run_state import claim
