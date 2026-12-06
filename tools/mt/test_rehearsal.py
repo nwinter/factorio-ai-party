@@ -114,6 +114,36 @@ class Planning(unittest.TestCase):
                 r=subprocess.run(['luac','-p','-'],input=one,capture_output=True,text=True)
                 self.assertEqual(r.returncode,0,name+': '+r.stderr)
 
+    def test_natural_build_clear_distance_and_picture(self):
+        # (note-mt309-z25) the clear distance D: chunks and the oil read reach ring + D + 64, so every direction is covered
+        import os,shutil,subprocess,tempfile,importlib.util
+        spawns=[(173.5,300.5),(-345.5,0.5),(173.5,-299.5)];c=(0.5,0.5)
+        d,reach=mt_map.oil_reach(spawns,c);self.assertEqual(round(d),554);self.assertEqual(reach,mt_map.OIL_R)   # as before
+        d,reach=mt_map.oil_reach(spawns,c,1000);self.assertEqual(d,1000);self.assertEqual(reach,1411)
+        self.assertEqual(mt_map.oil_reach([(100,0),(-100,0),(0,1)],(0,0),300)[1],mt_map.OIL_R)
+        for sp in spawns: self.assertGreaterEqual(reach-math.dist(sp,c),1000+63)
+        import map_picture
+        # one field touching 554 from a start goes whole; a field beyond it stays; the shared field is kept as built
+        before=[(-345+560,0),(-345+590,0),(-345+620,0),(1300,0),(1310,5)]
+        build=dict(seed=1,oil_clear=554,oil_before=before,oil_after=[(1300,0),(1310,5),(0.5,0.5),(6.5,0.5)],
+                   built=dict(shared_oil=dict(centre=dict(x=0.5,y=0.5))))
+        left,removed,shared,nf=map_picture.oil_at(build,spawns,554)
+        self.assertEqual((len(left),len(removed),len(shared),nf),(2,3,2,1))
+        left,removed,_,nf=map_picture.oil_at(build,spawns,1000)
+        self.assertEqual((len(left),nf),(2,1))
+        self.assertEqual(map_picture.nearest([(10,0)],[(0,0)]),[(10,(10,0))])
+        if shutil.which('luac'):
+            for name,code in (('grid',mt_map.LUA_GRID),('nests',mt_map.LUA_NESTS)):
+                one=' '.join(l.strip() for l in (code % '[==[{}]==]').splitlines() if l.strip())
+                r=subprocess.run(['luac','-p','-'],input=one,capture_output=True,text=True)
+                self.assertEqual(r.returncode,0,name+': '+r.stderr)
+        if importlib.util.find_spec('matplotlib') and importlib.util.find_spec('numpy'):
+            grid=dict(x0=-64,y0=-64,size=128,water=dict(block=8,rows=['0'*16]*15+['9'*16]),ore=dict(block=32,rows=['i...','.c..','..k.','...u']),nests=[(40,40)])
+            lay=dict(teams=[dict(name=n,spawns=dict(nauvis=list(sp))) for n,sp in zip(('green','yellow','blue'),[(20,30),(-30,0),(20,-30)])])
+            with tempfile.TemporaryDirectory() as td:
+                out=map_picture.draw(build,grid,lay,os.path.join(td,'m.png'),clear=30,generated=50)
+                self.assertTrue(os.path.getsize(os.path.join(td,'m.png'))>1000);self.assertEqual(out['shared_wells'],2)
+
     def test_natural_map_fairness(self):
         # (note-mt309-z16) the public map's seed search: hard bounds pick the seed, the build evens the rest
         def start(iron=200000,near=60,water=800,nest=300,n4=3,cliffs=10):
