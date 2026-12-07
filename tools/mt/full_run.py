@@ -203,13 +203,18 @@ def stop_client(a):
 def archive_codex(op,state,a,serial):
     """(note-mt309-x) A stopped Codex client's rollouts out of the POG Codex home into op/codex-sessions/serial-N: the
     next shift's session starts in an empty home, the burn reader still finds them (it reads op/codex-sessions), and
-    its rollout check reads only the new session. Not while another Codex client of the run is live (one home)."""
+    its rollout check reads only the new session. Not while another Codex client of the run is live (one home).
+    (cp27c) Once per change: the home is shared, so the first Codex seat's archive in a change already moved the
+    others' rollouts; the next one, which finds the first restarted, skips quietly instead of alerting."""
     if a.get('kind')!='codex':return None
+    if state.get('codex_archived')==serial:
+        event(op,'codex-archive-once',agent=a['name'],serial=serial);return None
     if any(b is not a and b.get('kind')=='codex' and live_client(b) for b in state['agents'].values()):
         alert(op,'codex-archive-skipped',f"{a['name']}: another Codex client is live");return None
     sys.path.insert(0,str(ROOT/'tools'));import codex_pog_home
     home=Path(os.environ.get('POG_CODEX_HOME') or Path.home()/'.pog-codex'/'home')
     out=codex_pog_home.archive(home,op/'codex-sessions'/f'serial-{serial}')
+    state['codex_archived']=serial
     event(op,'codex-archive',agent=a['name'],serial=serial,moved=len(out['moved']));return out
 
 def snapshot(a,serial):

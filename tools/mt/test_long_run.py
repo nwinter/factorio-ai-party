@@ -21,6 +21,26 @@ class Saves(unittest.TestCase):
             self.assertEqual(str(alert.call_args.args[2]),'copy failed')
             self.assertEqual(stop.wait.call_count,2)
 
+    def test_one_slot_rotation_is_quiet_twice_alerts(self):
+        # (cp27c, operator z30) one rotation of a slot mid-copy is copied on the next poll: no alert; the same slot
+        # twice in a row alerts; any other copy error alerts at once
+        def run(results):
+            with tempfile.TemporaryDirectory() as temp:
+                stop=unittest.mock.Mock();stop.is_set.side_effect=[False]*len(results)+[True]
+                with patch.object(sys,'argv',['autosave','watch','trial']),patch.object(autosave,'op_dir',return_value=Path(temp)), \
+                     patch('threading.Event',return_value=stop),patch.object(autosave.signal,'signal'), \
+                     patch.object(autosave,'copy_new',side_effect=results),patch.object(autosave,'alert') as alert, \
+                     patch.object(autosave.time,'time',side_effect=[1000.0+400*i for i in range(50)]),patch('builtins.print'):
+                    autosave.main()
+                return [str(c.args[2]) for c in alert.call_args_list]
+        R=autosave.SlotRotated
+        self.assertEqual(run([R('trial-auto-03'),{}]),[])
+        self.assertEqual(run([R('trial-auto-03'),{},R('trial-auto-07'),{}]),[])
+        self.assertEqual(run([R('trial-auto-03'),R('trial-auto-04')]),[])
+        got=run([R('trial-auto-03'),R('trial-auto-03')])
+        self.assertEqual(len(got),1);self.assertIn('trial-auto-03',got[0]);self.assertIn('twice in a row',got[0])
+        self.assertEqual(run([RuntimeError('save changed during copy; retry next poll')]),['save changed during copy; retry next poll'])
+
     def test_queued_save_that_never_replaces_old_slot_alerts(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);dest=root/'trial'/'saves';dest.mkdir(parents=True);op=root/'op';op.mkdir()
@@ -555,6 +575,28 @@ class FullRunCodexClaude(unittest.TestCase):
             self.assertTrue((op/'codex-sessions'/'serial-3'/'2026'/'rollout-1.jsonl').exists())
             self.assertFalse((home/'sessions'/'2026').exists())
 
+    def test_one_codex_archive_per_change(self):
+        # (cp27c, operator z30) a whole-session start stops, archives and starts the seats in turn: the first Codex
+        # seat's archive moves the shared home, the second finds the first restarted and skips without an alert
+        with tempfile.TemporaryDirectory() as temp:
+            home=Path(temp)/'home';(home/'sessions'/'2026').mkdir(parents=True);(home/'sessions'/'2026'/'r.jsonl').write_text('{}')
+            op=Path(temp)/'op';op.mkdir()
+            a=dict(name='astra',kind='codex');b=dict(name='astra2',kind='codex')
+            state=dict(agents={'astra':a,'astra2':b})
+            events=[]
+            with patch.dict('os.environ',{'POG_CODEX_HOME':str(home)}),patch.object(full_run,'event',lambda op,k,**kw:events.append(k)),\
+                 patch.object(full_run,'alert') as alert:
+                with patch.object(full_run,'live_client',return_value=False):
+                    self.assertEqual(full_run.archive_codex(op,state,a,7)['moved'],['2026'])
+                with patch.object(full_run,'live_client',side_effect=lambda x:x is a):   # astra restarted
+                    self.assertIsNone(full_run.archive_codex(op,state,b,7))
+                alert.assert_not_called()
+                self.assertEqual(events,['codex-archive','codex-archive-once'])
+                # a later change archives again; a live Codex client outside it still alerts
+                with patch.object(full_run,'live_client',side_effect=lambda x:x is a):
+                    self.assertIsNone(full_run.archive_codex(op,state,b,8))
+                alert.assert_called_once()
+
     def test_change_archives_a_codex_client_after_it_stops(self):
         with tempfile.TemporaryDirectory() as temp:
             op=Path(temp);a=dict(name='astra',team='yellow',kind='codex',shift=1,restarts=0,pane='old',folder=str(op/'y'))
@@ -760,7 +802,8 @@ class FullRunCodexClaude(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d,patch.object(team_views,'Reader',R):
             run_state.write(Path(d)/'full-run.json',{'agents':{'g1':{'name':'g1','team':'green'},'b1':{'name':'b1','team':'blue'}}})
             self.assertEqual(sorted(daily_run.restart_notice(Path(d),5.4)),['b1','g1'])
-        self.assertEqual({s[2] for s in sent},{daily_run.RESTART_NOTICE.format(m='5 minutes')})
+        self.assertEqual({s[2] for s in sent},{daily_run.RESTART_NOTICE.format(m='5 minutes',last='those last 5 minutes')})
+        self.assertIn('in those last 5 minutes did not happen',sent[0][2])
         self.assertEqual({(s[1],s[3]) for s in sent},{('g1','green'),('b1','blue')})
         self.assertNotIn('green',sent[0][2]);self.assertNotIn('blue',sent[0][2])
         sent.clear()
@@ -768,6 +811,7 @@ class FullRunCodexClaude(unittest.TestCase):
             run_state.write(Path(d)/'full-run.json',{'agents':{'g1':{'name':'g1','team':'green'}}})
             daily_run.restart_notice(Path(d),0.6)
         self.assertIn('about 1 minute ago',sent[0][2]);self.assertNotIn('minutes',sent[0][2])   # (pubt2) not '1 minutes'
+        self.assertIn('in that last minute did not happen',sent[0][2])   # (cp27c) not 'in those last 1 minute'
 
     def test_stall_check_records_and_alerts_over_a_second(self):
         import daily_run
