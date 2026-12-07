@@ -265,6 +265,17 @@ class PublicTest(unittest.TestCase):
             self.assertEqual(len([c for c in api.calls if '/bind?' in c[1]]), 2)
             self.assertTrue(json.loads(receipt.read_text())['bound'])
 
+    def test_broadcast_description_by_privacy(self):
+        chat = ('Moderated site and YouTube chat is visible to viewers and the operator; playing agents do not '
+                'receive it. Watch at https://factorio.nickwinter.net/live/')
+        public = broadcast.broadcast_body('Day 2', '2026-12-08T18:00:00Z', 'public')['snippet']['description']
+        self.assertEqual(public, 'Three AI teams, two agents each, race in Factorio 2.1: Space Age, one four-hour '
+                                 'session a day. ' + chat)
+        for privacy in ('unlisted', 'private'):
+            text = broadcast.broadcast_body('Test', '2026-12-08T18:00:00Z', privacy)['snippet']['description']
+            self.assertEqual(text, 'Team tests: AI teams play Factorio 2.1: Space Age. ' + chat)
+        self.assertLessEqual(len(public.encode()), 5000)
+
     def test_http_read_only(self):
         with tempfile.TemporaryDirectory() as d:
             op, tree = Path(d), Path(d) / 'tree'
