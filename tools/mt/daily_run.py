@@ -142,6 +142,8 @@ def server_watch(op, run, daily, phase, day, now):
     alert(op, 'server-restarted' if ok else 'server-restart-failed',
           f"{sv}: from {save[0].rsplit('/', 1)[-1]} (saved {int((now - save[1]) / 60)} min before)" + ('' if ok else ': ' + (r.stdout + r.stderr)[-300:]))
     full_run.event(op, 'server-restarted', was=sv, save=save[0], ok=ok)
+    if not ok and phase == 'running':
+        hold_for_server(op, daily, day, now)
     return ('server', sv, 'restarted' if ok else 'restart failed')
 
 
@@ -196,6 +198,32 @@ def stream_check(op, run, daily, day):
     alert(op, 'stream-needs-section-d', f"{' and '.join(gone)} supervisor gone (chonk restarted?): run section D by hand "
           f"(stop --keep-world, stream stop, A --install, B)")
     return True
+def hold_for_server(op, daily, day, now):
+    """(cp27d, note-mt309-z30/z31) The first failed restart in a session holds every seat, as the window's end does,
+    so no seat keeps calling a dead server. Unless the server reads up again: a restart that failed on a blip while
+    the old server still runs holds nothing. The day counts as ended; the next day's start gives all six a fresh
+    shift once the server is up (the server watch comes first in each step). Returns the seats held."""
+    sv = server_status()
+    if sv == 'up':
+        alert(op, 'server-restart-failed-but-up', 'the restart failed but the server reads up: seats not held')
+        return []
+    held = []
+    with lock(op/'agents.lock', blocking=True):   # waits for a watch mid-cycle: the hold must not be skipped
+        state = read(op/'full-run.json')
+        for a in state['agents'].values():
+            try:
+                full_run.stop_client(a)
+            except Exception as e:
+                alert(op, 'seat-hold-failed', f"{a['name']}: {e}")
+            a['held'] = True; a['hold_reason'] = 'server'; a['completed'] = True; held.append(a['name'])
+        state['phase'] = 'server-held'; write(op/'full-run.json', state)
+    daily['paused'] = True   # nothing to pause on a dead server; a later restart pauses the world (phase not running)
+    d = daily.setdefault('days', {}).setdefault(day, {}); d.update(end=now, end_why='server failed')
+    full_run.event(op, 'session-ended', day=day, why='server', seats=sorted(held))
+    alert(op, 'seats-held-server', f'{sv} after a failed restart: {len(held)} seats held until the next daily session')
+    announce_day(op, daily, day, daily.get('window') or '10:00-14:00', 'server')
+    stream_launch(op, op.parent.name, daily, day, 'stop')   # (z31 answer 3) a dead world is not streamed
+    return held
 
 
 def window_of(now, window, tz):
@@ -256,6 +284,7 @@ def version_check(op, daily):
 # (note-mt309-z22, Nick d27) a line in the site's chat at each session start and planned stop, and at a quota stop
 LINES = {'start': "Today's session has started: all three teams play until {end} PST.",
          'end': "Today's session has ended. Play resumes at the next daily session, {start}-{end} PST.",
+         'server': "Today's session stopped early: the game server failed. Play resumes at the next daily session, {start}-{end} PST.",
          'quota': ("Play is paused: one of the models has reached its usage limit, so all teams wait together. Play resumes "
                    "at the first daily session ({start}-{end} PST) after the limit resets, expected {when}.")}
 

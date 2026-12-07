@@ -8,6 +8,16 @@ from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import autosave
 
+_WAKE = tempfile.TemporaryDirectory()
+
+
+def setUpModule():
+    # (operator 15:47) no test reaches the operator's wake feed (run_state.alert skips it under POG_TEST=1)
+    import os
+    os.environ['POG_OPERATOR_WAKE'] = str(Path(_WAKE.name) / 'wake.jsonl')
+    os.environ['POG_TEST'] = '1'
+
+
 class Saves(unittest.TestCase):
     def test_restore_copy_lock_is_quiet_but_real_copy_failure_alerts(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -712,6 +722,93 @@ class FullRunCodexClaude(unittest.TestCase):
             for i in range(3):r=daily_run.server_watch(Path(d),'r',daily,'running','2026-12-07',4000.0+i)
             self.assertEqual(r,('server','down','no restarts left today'));self.assertEqual(runs,[]);self.assertIn('server-restart-budget',alerts)
             status[0]='up';self.assertIsNone(daily_run.server_watch(Path(d),'r',daily,'running','2026-12-07',5000.0))
+
+    def test_failed_restart_in_a_session_holds_every_seat(self):
+        # (cp27d, note-mt309-z30/z31) the throwaway run: no Factorio server; the restart script fails; six stand-in
+        # clients (a wrapper and its child, as agent-watch-run.py leaves them) are stopped by the real stop_client
+        import daily_run,os,signal,subprocess,time
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);op=root/'op';op.mkdir();folder=root/'team'
+            (root/'fail.sh').write_text('#!/bin/sh\necho imac2 unreachable;exit 1\n');os.chmod(root/'fail.sh',0o755)
+            wrapper=root/'agent-watch-run.py'
+            wrapper.write_text('import json,os,signal,subprocess,sys,time\n'
+                'c=subprocess.Popen(["sleep","600"],start_new_session=True)\n'
+                'def bye(*a):\n    os.killpg(c.pid,signal.SIGTERM);sys.exit(0)\n'
+                'signal.signal(signal.SIGTERM,bye)\n'
+                'json.dump(dict(phase="running",pid=os.getpid(),child=c.pid),open(sys.argv[1]+"/.client-state.json","w"))\n'
+                'time.sleep(600)\n')
+            names=['neon','neon2','astra','astra2','opus','opus2']
+            kinds=dict(neon='agy',neon2='agy',astra='codex',astra2='codex',opus='claude',opus2='claude')
+            procs={}
+            for n in names:
+                (folder/n).mkdir(parents=True)
+                procs[n]=subprocess.Popen([sys.executable,str(wrapper),str(folder/n)])
+            for _ in range(100):
+                if all((folder/n/'.client-state.json').exists() for n in names):break
+                time.sleep(.05)
+            agents={n:dict(name=n,team='t',kind=kinds[n],folder=str(folder),pane=None,deadline=9e9) for n in names}
+            run_state.write(op/'full-run.json',dict(phase='running',agents=agents))
+            children={n:json.loads((folder/n/'.client-state.json').read_text())['child'] for n in names}
+            self.assertTrue(all(full_run.live_client(a) for a in agents.values()))
+            alerts,events,lines=[],[],[]
+            real_stop=full_run.stop_client
+            def stop(a):
+                if a['name']=='astra2':raise RuntimeError('pane gone')
+                real_stop(a)
+            daily={'window':'10:00-14:00'}
+            try:
+                with patch.object(daily_run,'IMAC_MT',root/'fail.sh'),patch.object(daily_run,'server_status',lambda:'down'),\
+                     patch.object(daily_run,'newest_save',lambda r:['/x/r-auto-03.zip',1000.0]),\
+                     patch.object(daily_run,'stall_check',lambda *a,**k:None),patch.object(full_run,'stop_client',stop),\
+                     patch.object(daily_run,'alert',lambda op,k,m:alerts.append((k,m))),\
+                     patch.object(full_run,'event',lambda op,k,**kw:events.append((k,kw))),\
+                     patch.object(daily_run,'announce_day',lambda op,dl,day,w,kind,until=None:lines.append((w,kind))):
+                    self.assertEqual(daily_run.server_watch(op,'r',daily,'running','2026-12-08',2000.0),('server','down',1))
+                    self.assertEqual(daily_run.server_watch(op,'r',daily,'running','2026-12-08',2030.0),('server','down','restart failed'))
+                state=run_state.read(op/'full-run.json')
+                self.assertEqual(state['phase'],'server-held')
+                self.assertTrue(all(a['held'] and a['hold_reason']=='server' and a['completed'] for a in state['agents'].values()))
+                for n in names:
+                    if n=='astra2':continue
+                    self.assertIsNotNone(procs[n].poll(),n)
+                    self.assertRaises(ProcessLookupError,os.kill,children[n],0)
+                self.assertIsNone(procs['astra2'].poll())   # its stop failed: alerted, still marked held
+                self.assertEqual([k for k,_ in alerts],['server-restart-failed','seat-hold-failed','seats-held-server'])
+                self.assertIn('astra2: pane gone',alerts[1][1])
+                self.assertEqual(daily['days']['2026-12-08']['end_why'],'server failed');self.assertTrue(daily['paused'])
+                self.assertEqual(lines,[('10:00-14:00','server')])
+                self.assertIn(('session-ended',dict(day='2026-12-08',why='server',seats=sorted(names))),events)
+            finally:
+                for p in procs.values():
+                    if p.poll() is None:p.terminate();p.wait()
+                for c in children.values():
+                    try:os.killpg(c,signal.SIGKILL)
+                    except (ProcessLookupError,PermissionError):pass
+        # a restart that failed while the server still answers holds nothing; outside a session nothing is held
+        with tempfile.TemporaryDirectory() as d:
+            op=Path(d);run_state.write(op/'full-run.json',dict(phase='running',agents={}))
+            alerts=[]
+            with patch.object(daily_run,'server_status',lambda:'up'),patch.object(daily_run,'alert',lambda op,k,m:alerts.append(k)):
+                self.assertEqual(daily_run.hold_for_server(op,{},'2026-12-08',1.0),[])
+            self.assertEqual(alerts,['server-restart-failed-but-up'])
+            self.assertEqual(run_state.read(op/'full-run.json')['phase'],'running')
+        # the site line, exactly, with no team facts
+        self.assertEqual(daily_run.LINES['server'].format(start='10:00',end='14:00',when=''),
+                         "Today's session stopped early: the game server failed. Play resumes at the next daily session, 10:00-14:00 PST.")
+
+    def test_server_held_day_ends_and_next_day_starts(self):
+        # (cp27d) phase server-held through decide(): idle for the rest of that day, a fresh start the next day
+        import daily_run
+        from zoneinfo import ZoneInfo
+        import datetime
+        tz=ZoneInfo('America/Los_Angeles')
+        at=lambda day,hm:datetime.datetime.fromisoformat(f'{day}T{hm}:00').replace(tzinfo=tz).timestamp()
+        state=dict(phase='server-held',agents={'g1':{},'b1':{}})
+        daily=dict(paused=True,days={'2026-12-08':dict(start=1,end=2,end_why='server failed')})
+        rooms={'g1':1,'b1':1}
+        self.assertEqual(daily_run.decide(state,daily,at('2026-12-08','11:30'),'10:00-14:00',tz,{},rooms)[0],'idle')
+        self.assertEqual(daily_run.decide(state,daily,at('2026-12-08','15:00'),'10:00-14:00',tz,{},rooms)[0],'idle')
+        self.assertEqual(daily_run.decide(state,daily,at('2026-12-09','10:00'),'10:00-14:00',tz,{},rooms),('start',240))
 
     def test_resume_starts_only_recorded_helpers_that_are_gone(self):
         import resume_run
