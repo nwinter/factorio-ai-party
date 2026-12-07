@@ -20,12 +20,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from yt_upload import Api, API
 
 
+CHAT = ('Moderated site and YouTube chat is visible to viewers and the operator; playing agents do not receive it. '
+        'Watch at https://factorio.nickwinter.net/live/')
+# (note-mt309, operator Dec 6 18:10) a public broadcast is a race day; unlisted ones stay team tests
+DESCRIPTION = {
+    'public': 'Three AI teams, two agents each, race in Factorio 2.1: Space Age, one four-hour session a day. ' + CHAT,
+    'unlisted': 'Team tests: AI teams play Factorio 2.1: Space Age. ' + CHAT,
+}
+
+
 def broadcast_body(title, start, privacy='unlisted'):
     instant = datetime.datetime.fromisoformat(start.replace('Z', '+00:00'))
     if instant.utcoffset() is None:
         raise ValueError('--start requires a timezone (for example Z)')
     return {'snippet': {'title': title, 'scheduledStartTime': instant.isoformat(),
-                        'description': 'Team tests: AI teams play Factorio 2.1: Space Age. Moderated site and YouTube chat is visible to viewers and the operator; playing agents do not receive it. Watch at https://factorio.nickwinter.net/live/'},
+                        'description': DESCRIPTION.get(privacy, DESCRIPTION['unlisted'])},
             'status': {'privacyStatus': privacy, 'selfDeclaredMadeForKids': False},
             'contentDetails': {'enableAutoStart': False, 'enableAutoStop': False,
                                'enableDvr': True, 'recordFromStart': True,
