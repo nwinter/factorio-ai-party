@@ -45,6 +45,12 @@ def retain(rows, keep):
         hourly.setdefault(row['tick']//216000, row)
     return {r['file'] for r in recent+list(hourly.values())}
 
+class SlotRotated(RuntimeError):
+    """The server reused a save slot while it was being copied; the next poll copies the new save."""
+    def __init__(self,slot):
+        super().__init__(f'save slot {slot} rotated during copy; retry next poll');self.slot=slot
+
+
 def copy_new(run, keep=12):
     pinned(); op = op_dir(run)
     assert ARCHIVE.is_dir(), f'archive folder {ARCHIVE} is missing'
@@ -82,7 +88,7 @@ def copy_new(run, keep=12):
             if not isinstance(latest_records,dict):latest_records={str(i):r for i,r in enumerate(latest_records)}
             if latest.get('prefix')!=run or row not in latest_records.values():
                 partial.unlink(missing_ok=True)
-                raise RuntimeError('save slot rotated during copy; retry next poll')
+                raise SlotRotated(name)
             with zipfile.ZipFile(partial) as z:
                 if z.testzip(): raise RuntimeError('save ZIP CRC failed')
             filename=f"{row['tick']:012d}-{digest[:16]}.zip"
@@ -151,14 +157,23 @@ def main():
     if a.action=='once': print(json.dumps(copy_new(a.run,a.keep)));return
     import threading
     stop=threading.Event()
+    rotated={}  # (cp27c) slot -> rotations in a row; one is routine, the next poll copies it
     for sig in (signal.SIGINT,signal.SIGTERM):signal.signal(sig,lambda *_:stop.set())
     with lock(op/'autosave-watch.lock'):
         last_alert=0
         while not stop.is_set():
-            try: copy_new(a.run,a.keep)
+            try:
+                copy_new(a.run,a.keep);rotated.clear()
             except BlockingIOError:
                 pass # A restore checkpoint or explicit copier already owns this pass.
+            except SlotRotated as e:
+                # (cp27c, operator z30) a slot the server reused mid-copy is copied on the next poll (pub1 Dec 7:
+                # 11:26 and 13:46, each 30 s later): alert only when the same slot rotates twice in a row
+                print(str(e),flush=True)
+                rotated={e.slot:rotated.get(e.slot,0)+1}
+                if rotated[e.slot]==2:alert(op,'save-copy-failed',f'{e} (twice in a row)')
             except Exception as e:
+                rotated.clear()
                 print(str(e),flush=True)
                 if time.time()-last_alert>=300:alert(op,'save-copy-failed',e);last_alert=time.time()
             stop.wait(30)
