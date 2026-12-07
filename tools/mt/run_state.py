@@ -60,7 +60,10 @@ def alert(op, event, detail):
     now=time.time()
     row = dict(at=now,t=now,run=op.parent.name,event=event,detail=str(detail),
                **{'from':'run-supervisor','text':f'{op.parent.name}: {event}: {detail}'})
-    for path in (op/'alerts.jsonl', Path(os.environ.get('POG_OPERATOR_WAKE', DEFAULT_WAKE))):
+    wake = os.environ.get('POG_OPERATOR_WAKE')
+    if not wake and os.environ.get('POG_TEST') != '1':
+        wake = DEFAULT_WAKE   # (operator 15:47) a test (POG_TEST=1) never reaches the operator's real wake feed
+    for path in [op/'alerts.jsonl'] + ([Path(wake)] if wake else []):
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open('a') as out:
             fcntl.flock(out, fcntl.LOCK_EX)

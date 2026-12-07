@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""(mt309 cp27e, note-mt309-z30/z31) The day's stream start and stop, as commands B and C, for daily_run.
+  tools/mt/stream_day.py start RUN    B: the receipt guard, public_stream start, then public_session start --public
+  tools/mt/stream_day.py stop RUN     C: public_session stop --keep-world, then public_stream stop
+daily_run launches it detached at the window's start and end, at a quota stop and at a server hold, only on a day
+daily.json's stream_auto names (absent = off). Each step goes to op/stream-day.json; stream-start-failed,
+stream-stop-failed and stream-no-receipt alert at once, and a plain row says when the stream is live and when it
+stops. A stream already started or stopped (by hand) is left as it is. It never touches the world or the seats."""
+import argparse
+import datetime
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+from zoneinfo import ZoneInfo
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent)]
+from run_state import ROOT, alert, op_dir, read, write
+
+TZ = ZoneInfo('America/Los_Angeles')
+APP_PYTHON = ROOT / '.venv/bin/python'   # public_stream's services need the app venv (Pillow, numpy), as in B
+
+
+def today(now=None):
+    return datetime.datetime.fromtimestamp(now or time.time(), TZ).date().isoformat()
+
+
+def receipt_day(receipt):
+    start = receipt['request']['snippet']['scheduledStartTime']
+    return datetime.datetime.fromisoformat(start.replace('Z', '+00:00')).astimezone(TZ).date().isoformat()
+
+
+def guard(op, day, lifecycle=None):
+    """None when op/broadcast.json may go live today; else why not. Scheduled for today's local date, public, and a
+    lifecycle YouTube takes live (yesterday's completed broadcast, a test receipt or an unlisted one never)."""
+    receipt = read(op/'broadcast.json', None)
+    if not receipt:
+        return 'no op/broadcast.json'
+    try:
+        if receipt_day(receipt) != day:
+            return f"op/broadcast.json {receipt.get('id')} is scheduled for {receipt_day(receipt)}, not {day}"
+        privacy = receipt['request']['status']['privacyStatus']
+    except (KeyError, ValueError) as e:
+        return f'op/broadcast.json unreadable: {e}'
+    if privacy != 'public':
+        return f"op/broadcast.json {receipt['id']} is {privacy}, not public"
+    if not receipt.get('bound'):
+        return f"op/broadcast.json {receipt['id']} is not bound to the stream"
+    if lifecycle is None:
+        import public_session
+        from broadcast_rotation import LiveAPI
+        row = public_session.broadcast(LiveAPI(), dict(receipt, session_privacy='public'))
+        return public_session.go_live_refusal(row, receipt)
+    return None if lifecycle in ('ready', 'created', 'testing') else f"broadcast {receipt['id']} is {lifecycle}"
+
+
+def phases(op, run):
+    import public_session, public_stream
+    stream = read(op/'public-stream.json', {}) or {}
+    session = read(op/'public-session.json', {}) or {}
+    return dict(stream=stream.get('phase'), stream_owned=public_stream.owned(stream, run),
+                session=session.get('phase'), session_owned=public_session.owned_pid(session.get('pid'), run))
+
+
+def log_step(op, day, action, **row):
+    path = op/'stream-day.json'
+    state = read(path, {}) or {}
+    rec = state.setdefault(day, {}).setdefault(action, {'steps': []})
+    rec['steps'].append(dict(at=time.time(), **row))
+    rec.update({k: v for k, v in row.items() if k in ('result', 'error')})
+    write(path, state)
+
+
+def run_step(op, args, timeout):
+    p = subprocess.run([str(a) for a in args], cwd=ROOT, capture_output=True, text=True, timeout=timeout,
+                       stdin=subprocess.DEVNULL)
+    return p.returncode, (p.stdout + p.stderr).strip()[-400:]
+
+
+def wait_for(op, key, want, seconds, step=3):
+    for _ in range(int(seconds / step)):
+        if (read(op/key, {}) or {}).get('phase') in want:
+            return (read(op/key, {}) or {}).get('phase')
+        time.sleep(step)
+    return (read(op/key, {}) or {}).get('phase')
+
+
+def start(run, now=None):
+    op = op_dir(run); day = today(now)
+    log_step(op, day, 'start', step='begin')
+    p = phases(op, run)
+    if p['session'] == 'live' and p['session_owned']:
+        log_step(op, day, 'start', step='already live', result='left as it is'); return 'already live'
+    why = guard(op, day)
+    if why:
+        log_step(op, day, 'start', step='guard', result='refused', error=why)
+        alert(op, 'stream-no-receipt', f'{why}: no stream today until A (--install) and B; play goes on'); return 'refused'
+    try:
+        if not (p['stream'] in ('starting', 'ready') and p['stream_owned']):
+            rc, out = run_step(op, [APP_PYTHON, HERE/'public_stream.py', 'start', run], timeout=420)
+            log_step(op, day, 'start', step='public_stream start', rc=rc, out=out[-200:])
+            if rc != 0 or (read(op/'public-stream.json', {}) or {}).get('phase') != 'ready':
+                raise RuntimeError(f'public_stream start: rc {rc}: {out[-200:]}')
+        rc, out = run_step(op, [sys.executable, HERE/'public_session.py', 'start', run, '--run-mode', 'full',
+                                '--public', '--execute'], timeout=120)
+        log_step(op, day, 'start', step='public_session start', rc=rc, out=out[-200:])
+        if rc != 0:
+            raise RuntimeError(f'public_session start: rc {rc}: {out[-200:]}')
+        phase = wait_for(op, 'public-session.json', ('live', 'needs-review', 'stopped'), 120)
+        if phase != 'live':
+            raise RuntimeError(f'public session {phase}, not live')
+    except Exception as e:
+        log_step(op, day, 'start', step='failed', result='failed', error=str(e))
+        alert(op, 'stream-start-failed', f'{e}; run B by hand (play goes on)'); return 'failed'
+    video = (read(op/'broadcast.json', {}) or {}).get('id')
+    log_step(op, day, 'start', step='live', result='live')
+    alert(op, 'stream-live', f'{run}: the public stream is live (YouTube {video})'); return 'live'
+
+
+def stop(run, now=None, start_pid=None):
+    op = op_dir(run); day = today(now)
+    log_step(op, day, 'stop', step='begin')
+    # a late start still running: let it end first, then stop what it started
+    for _ in range(100):
+        if not start_pid or not alive(start_pid):
+            break
+        time.sleep(3)
+    p = phases(op, run)
+    if p['session'] not in ('live', 'starting') and p['stream'] not in ('starting', 'ready'):
+        log_step(op, day, 'stop', step='already stopped', result='left as it is'); return 'already stopped'
+    try:
+        if p['session'] in ('live', 'starting'):
+            rc, out = run_step(op, [sys.executable, HERE/'public_session.py', 'stop', run, '--keep-world'], timeout=300)
+            log_step(op, day, 'stop', step='public_session stop', rc=rc, out=out[-200:])
+            if wait_for(op, 'public-session.json', ('stopped',), 90) != 'stopped':
+                raise RuntimeError(f'public_session stop: rc {rc}: {out[-200:]}')
+        if (read(op/'public-stream.json', {}) or {}).get('phase') in ('starting', 'ready'):
+            rc, out = run_step(op, [APP_PYTHON, HERE/'public_stream.py', 'stop', run], timeout=900)
+            log_step(op, day, 'stop', step='public_stream stop', rc=rc, out=out[-200:])
+            if rc != 0:
+                raise RuntimeError(f'public_stream stop: rc {rc}: {out[-200:]}')
+    except Exception as e:
+        log_step(op, day, 'stop', step='failed', result='failed', error=str(e))
+        alert(op, 'stream-stop-failed', f'{e}; run C by hand'); return 'failed'
+    log_step(op, day, 'stop', step='stopped', result='stopped')
+    alert(op, 'stream-stopped', f'{run}: the public stream stopped (the broadcast is complete; the world is kept)')
+    return 'stopped'
+
+
+def alive(pid):
+    try:
+        os.kill(int(pid), 0); return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    p.add_argument('action', choices=['start', 'stop']); p.add_argument('run'); p.add_argument('--after-pid', type=int)
+    a = p.parse_args()
+    print(start(a.run) if a.action == 'start' else stop(a.run, start_pid=a.after_pid), flush=True)
+
+
+if __name__ == '__main__':
+    main()
