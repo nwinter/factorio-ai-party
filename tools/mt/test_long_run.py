@@ -412,11 +412,13 @@ class Shifts(unittest.TestCase):
             self.assertTrue(json.loads((op/'stream-hold.json').read_text())['keep_world'])
             # the stream stop: refused while OBS streams, then the staging's own cleanup
             camera,archive=unittest.mock.Mock(),unittest.mock.Mock()
+            # (cp27b) the pogwin watchdog: its status (here: it fired after chonk's silence) is kept, then it stops
+            watchdog=unittest.mock.Mock(return_value=unittest.mock.Mock(stdout='{"task":"Ready","heartbeat_age":1000,"fired":true}'))
             def stream_stop(o):
                 with patch.object(public_stream,'ROOT',root),patch.object(public_stream,'LOCK',root/'lock'),patch.object(public_stream,'pinned'),\
                      patch.object(public_stream,'obs_link',contextlib.contextmanager(lambda:(yield o))),\
-                     patch.object(public_stream,'remote_camera',camera),patch('stream_recordings.archive',archive),\
-                     patch.object(sys,'argv',['public_stream','stop','ck']),patch('builtins.print'):
+                     patch.object(public_stream,'remote_camera',camera),patch.object(public_stream,'remote_watchdog',watchdog),\
+                     patch('stream_recordings.archive',archive),patch.object(sys,'argv',['public_stream','stop','ck']),patch('builtins.print'):
                     public_stream.main()
             with self.assertRaises(SystemExit) as live:stream_stop(FakeOBS(streaming=True))
             self.assertIn('public_session.py stop ck --keep-world',str(live.exception))
@@ -427,6 +429,8 @@ class Shifts(unittest.TestCase):
             self.assertFalse(obs.s['record']);self.assertEqual(obs.s['scene'],'stream')
             self.assertIn(('SetRecordDirectory',{'recordDirectory':'D:/pog/recordings'}),obs.calls)
             camera.assert_called_once_with('stop');archive.assert_called_once_with(op,'ck')
+            self.assertEqual([c.args for c in watchdog.call_args_list],[('status',),('stop',)])
+            self.assertTrue(final['recovered']['watchdog']['fired'])
             # a stopped staging is left alone
             camera.reset_mock();stream_stop(obs);camera.assert_not_called()
         # leftovers are stopped by pid only when the command line still matches
@@ -434,6 +438,55 @@ class Shifts(unittest.TestCase):
             self.assertTrue(public_stream.process_is(1234,'stream_recordings.py','/runs/ck/op'))
             self.assertFalse(public_stream.process_is(1234,'stream_memory.py'))
             self.assertFalse(public_stream.process_is(None,'x'))
+
+    def test_watchdog_heartbeat_and_silence(self):
+        # (cp27b, note-mt309-z29) the heartbeat and watchdog calls never wait on stdin; the heartbeat carries no
+        # clock (the watchdog reads the file time on pogwin); a failed install or failed heartbeats alert and never
+        # stop the stream; the silence is 15 min unless set, within bounds
+        import base64,os,threading,public_stream
+        with patch.dict(os.environ,{},clear=False):
+            os.environ.pop('POG_MT_SILENCE',None);self.assertEqual(public_stream.silence(),900)
+        for bad in ('30','90000'):
+            with patch.dict(os.environ,{'POG_MT_SILENCE':bad}),self.assertRaises(ValueError):public_stream.silence()
+        calls=[]
+        def run(cmd,**k):calls.append((cmd,k));return unittest.mock.Mock(stdout='watchdog running, silence 180 s')
+        with patch.dict(os.environ,{'POG_MT_SILENCE':'180','MT_EXPECT_VERSION':'2.1.24'}),patch.object(public_stream.subprocess,'run',run):
+            public_stream.remote_watchdog('start');public_stream.heartbeat()
+        for cmd,k in calls:
+            self.assertEqual(cmd[:2],['ssh','-n']);self.assertIn('BatchMode=yes',cmd);self.assertIn('ConnectTimeout=10',cmd)
+            self.assertIn('-NonInteractive',cmd[-1]);self.assertEqual(k['stdin'],public_stream.subprocess.DEVNULL)
+            self.assertLessEqual(k['timeout'],90);self.assertTrue(k['check'])
+            self.assertEqual(len(cmd[-1].splitlines()),1)
+        script=[base64.b64decode(c[-1].split()[-1]).decode('utf-16le') for c,_ in calls]
+        self.assertIn("stream-watchdog.ps1' -Action start -SilenceSec 180 -Version 2.1.24",script[0])
+        self.assertIn("chonk-heartbeat.txt' -Value chonk",script[1]);self.assertNotIn('UnixTime',script[1])
+        # a failed install: one alert, the receipt says so, nothing raised
+        alerts=[]
+        with tempfile.TemporaryDirectory() as d,patch.object(public_stream,'alert',lambda op,ev,det:alerts.append((ev,det))),\
+             patch.object(public_stream,'remote_watchdog',side_effect=RuntimeError('task did not start')),patch('builtins.print'):
+            receipt={};self.assertFalse(public_stream.start_watchdog(Path(d),receipt))
+        self.assertEqual((receipt['watchdog'],alerts[0][0]),('failed','stream-watchdog-failed'))
+        self.assertIn('goes on without it',alerts[0][1])
+        # heartbeats: heartbeat-failed once at the third miss in a row, a success resets the count
+        alerts.clear();results=iter([1,0,0,1,0,0,0,0,0])
+        stop=threading.Event();n={'i':0}
+        def beat():
+            n['i']+=1
+            if n['i']>=9:stop.set()
+            if not next(results):raise RuntimeError('ssh timed out')
+        with patch.object(public_stream,'alert',lambda op,ev,det:alerts.append((ev,det))),patch('builtins.print'):
+            public_stream.heartbeat_loop(Path('/x'),stop,beat=beat,every=0)
+        self.assertEqual([e for e,_ in alerts],['heartbeat-failed'])
+        # the script: staged; trigger-free and one at a time; stops only OBS's outputs; never logs OBS's password
+        self.assertIn('stream-watchdog.ps1',open(public_stream.__file__).read().split('def stage')[1].split('def ')[0])
+        ps=(Path(public_stream.__file__).parent/'stream-watchdog.ps1').read_text()
+        for word in ('StopStream','StopRecord','[ValidateRange(60, 86400)][int]$SilenceSec = 900','LastWriteTimeUtc',
+                     '-MultipleInstances IgnoreNew','Remove-Watchdog      # one instance at a time'):
+            self.assertIn(word,ps)
+        for word in ('New-ScheduledTaskTrigger','-Trigger','AtLogOn','AtStartup','Restart-Computer','obs-restart','liveBroadcasts'):
+            self.assertNotIn(word,ps)
+        self.assertEqual([l for l in ps.splitlines() if 'Stop-Process' in l and '-Id $_.ProcessId' not in l],[])
+        self.assertEqual([l for l in ps.splitlines() if 'server_password' in l and ('Log' in l or 'Write-Output' in l)],[])
 
     def test_launch_bounds(self):
         with patch.object(sys,'argv',['launch','test','91']),self.assertRaises(AssertionError):launch.main()
