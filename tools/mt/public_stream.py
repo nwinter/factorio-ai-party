@@ -33,7 +33,7 @@ from public_overlay import PublicOverlay, CAMERA, CAMERA_RECT
 from udp_bridge import Bridge
 from obs_audio import setup_audio, MUSIC_FILE
 from stream_recovery import Recovery, FrameProgress, require, terminate, recording_space_ok
-from run_state import TEAM_RUNS, pinned
+from run_state import TEAM_RUNS, alert, pinned
 
 SCENE = 'mt-stream'
 REMOTE = 'D:/pog/mt-stream21' if os.environ.get('MT_EXPECT_VERSION') == '2.1.24' else 'D:/pog/mt-stream'
@@ -61,9 +61,74 @@ def remote_camera(action):
     return checked(powershell(f"& '{REMOTE}/public-camera.ps1' -Action {action} -Version {os.environ.get('MT_EXPECT_VERSION', '2.0.77')}"), capture_output=True, text=True)
 
 
+# (cp27b, note-mt309-z28/z29) OBS stops when chonk is silent. A heartbeat thread touches HEARTBEAT on pogwin every
+# 60 s; stream-watchdog.ps1 (a pogwin scheduled task, one at a time, never at logon) measures the file's age by
+# pogwin's own clock and stops OBS's stream and recording once it is older than silence() s. Neither may block the
+# stream: a failed install or failed heartbeats alert and the stream goes on without them.
+HEARTBEAT = 'chonk-heartbeat.txt'
+HEARTBEAT_EVERY = 60
+HEARTBEAT_MISSES = 3
+
+
+def silence():
+    value = int(os.environ.get('POG_MT_SILENCE', '900'))
+    if not 60 <= value <= 86400:
+        raise ValueError('POG_MT_SILENCE must be 60..86400 seconds')
+    return value
+
+
+def pogwin_quiet(script, timeout):
+    """One-line PowerShell on pogwin with no input: ssh -n, BatchMode, ConnectTimeout and an overall timeout, and
+    -NonInteractive, so nothing there waits on stdin or outlives a timed-out call waiting for it."""
+    command = SSH[:1] + ['-n'] + SSH[1:] + ['pogwin', 'powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass '
+               '-EncodedCommand ' + base64.b64encode(('$ProgressPreference="SilentlyContinue"; ' + script).encode('utf-16le')).decode()]
+    return subprocess.run(command, check=True, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+
+
+def remote_watchdog(action):
+    return pogwin_quiet(f"& '{REMOTE}/stream-watchdog.ps1' -Action {action} -SilenceSec {silence()} "
+                        f"-Version {os.environ.get('MT_EXPECT_VERSION', '2.0.77')}", timeout=90)
+
+
+def heartbeat():
+    # the content is a label only: the watchdog reads the file's LastWriteTime on pogwin's clock
+    pogwin_quiet(f"Set-Content -LiteralPath '{REMOTE}/{HEARTBEAT}' -Value chonk", timeout=30)
+
+
+def start_watchdog(op, receipt):
+    """Install the watchdog; on failure alert stream-watchdog-failed and go on without it."""
+    try:
+        out = remote_watchdog('start').stdout.strip()
+        receipt.update(watchdog='running', watchdog_silence=silence())
+        print(out, flush=True)
+        return True
+    except Exception as e:
+        detail = (getattr(e, 'stderr', None) or str(e) or type(e).__name__).strip()[-300:]
+        receipt.update(watchdog='failed', watchdog_error=detail)
+        alert(op, 'stream-watchdog-failed', f'{detail}; the stream goes on without it')
+        return False
+
+
+def heartbeat_loop(op, stop, beat=heartbeat, every=HEARTBEAT_EVERY):
+    """Every `every` s until stop is set; heartbeat-failed once after HEARTBEAT_MISSES misses in a row."""
+    misses = 0
+    while True:
+        try:
+            beat()
+            misses = 0
+        except Exception as e:
+            misses += 1
+            print(f'heartbeat failed ({misses} in a row): {e}', flush=True)
+            if misses == HEARTBEAT_MISSES:
+                alert(op, 'heartbeat-failed', f'{misses} heartbeats to pogwin failed in a row ({e}); '
+                      f'the pogwin watchdog stops OBS after {silence()} s without one')
+        if stop.wait(every):
+            return
+
+
 def stage():
     checked(powershell(f"New-Item -ItemType Directory -Force '{REMOTE}/client/mods' | Out-Null"))
-    for name in ('public-camera.ps1', 'bridge.ps1'):
+    for name in ('public-camera.ps1', 'bridge.ps1', 'stream-watchdog.ps1'):
         checked(['scp', '-q', str(HERE / name), f'pogwin:{REMOTE}/{name}'])
     checked(['scp', '-q', str(HERE.parent/'win/obs-restart.ps1'), f'pogwin:{REMOTE}/obs-restart.ps1'])
     # Copy the running server's on-disk mods, not a different branch's runtime.
@@ -166,7 +231,8 @@ def supervise(op, run):
     statefile = op / 'public-stream.json'
     receipt = {'pid': os.getpid(), 'run': run, 'root': str(ROOT), 'phase': 'starting', 'started': time.time()}
     write(statefile, receipt)
-    children, bridge, overlay, obs, camera_started = [], None, None, None, False
+    children, bridge, overlay, obs, camera_started, watchdog_started = [], None, None, None, False, False
+    beats_stop = threading.Event()
     archivist = None
     memory = None
     try:
@@ -240,6 +306,9 @@ def supervise(op, run):
         obs.call('SetRecordDirectory',{'recordDirectory':receipt['record_directory']})
         split_settings(obs,SPLIT_SETTINGS)
         setup_obs(obs, f'http://127.0.0.1:{port}/?audio=1', receipt)
+        watchdog_started = True  # includes a partially registered task
+        start_watchdog(op, receipt)
+        threading.Thread(target=heartbeat_loop, args=(op, beats_stop), daemon=True).start()
         with (op/'recording-archive.log').open('a') as log:
             archivist=subprocess.Popen([sys.executable,str(HERE/'stream_recordings.py'),str(op)],
                                        stdout=log,stderr=subprocess.STDOUT)
@@ -430,6 +499,12 @@ def supervise(op, run):
                 archive(op,run)
             except Exception as e:
                 receipt['cleanup_archive_error']=str(e)
+        beats_stop.set()
+        if watchdog_started:
+            try:
+                remote_watchdog('stop')
+            except Exception as e:
+                receipt['cleanup_watchdog_error'] = str(e)
         if camera_started:
             try:
                 remote_camera('stop')
@@ -526,6 +601,13 @@ def recover(op, run, receipt):
                 split_settings(obs, receipt.get('previous_split_settings', {}))
         except Exception as e:
             errors['cleanup_error'] = f'OBS cleanup: {e}'
+    watchdog = None
+    try:
+        # whether it fired (it stops OBS's stream and recording after chonk's silence), then stopped
+        watchdog = json.loads(remote_watchdog('status').stdout or 'null')
+        remote_watchdog('stop')
+    except Exception as e:
+        errors['cleanup_watchdog_error'] = str(e)
     try:
         remote_camera('stop')
     except Exception as e:
@@ -536,7 +618,7 @@ def recover(op, run, receipt):
             archive(op, run)
         except Exception as e:
             errors['cleanup_archive_error'] = str(e)
-    receipt.update(errors, phase='stopped', stopped=time.time(), recovered=dict(at=time.time(), leftovers=stopped))
+    receipt.update(errors, phase='stopped', stopped=time.time(), recovered=dict(at=time.time(), leftovers=stopped, watchdog=watchdog))
     write(statefile, receipt)
     lock.close()
     return receipt
