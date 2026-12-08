@@ -100,6 +100,21 @@ class Launches(unittest.TestCase):
                 self.assertEqual(daily_run.stream_launch(op, 'r', daily, '2026-12-07', 'stop'), None)   # once a day
                 self.assertEqual(len(launched), 1)
 
+    def test_server_hold_stops_the_stream(self):
+        # (cp27d, z31 answer 3) the hold after a failed restart launches stream_day stop on a stream_auto day
+        launched = []
+        with tempfile.TemporaryDirectory() as d, patch.object(daily_run.subprocess, 'Popen',
+                                                             lambda args, **k: launched.append(args[2:]) or type('P', (), {'pid': 9})()):
+            op = Path(d) / 'pub9' / 'op'; op.mkdir(parents=True)
+            run_state.write(op/'full-run.json', dict(phase='running', agents={}))
+            with patch.object(daily_run, 'server_status', lambda: 'down'), patch.object(daily_run, 'alert', lambda *a: None),\
+                 patch.object(full_run, 'event', lambda *a, **k: None), patch.object(daily_run, 'announce_day', lambda *a, **k: None):
+                daily_run.hold_for_server(op, {'stream_auto': True}, '2026-12-07', at(11))
+                self.assertEqual(launched, [['stop', 'pub9']])
+                launched.clear()
+                daily_run.hold_for_server(op, {}, '2026-12-08', at(11, d=8))   # not a stream_auto day
+                self.assertEqual(launched, [])
+
     def test_section_d_alert_when_supervisors_are_gone(self):
         alerts = []
         with tempfile.TemporaryDirectory() as d:
