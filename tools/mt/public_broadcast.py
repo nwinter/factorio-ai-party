@@ -66,6 +66,41 @@ def create(api, body, stream_id, receipt):
     return saved
 
 
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def install_refusal(run, start, now=None, read_api=None):
+    """(cp27e, note-mt309-z31) Why `--install RUN` may not put this receipt in runs/RUN/op/broadcast.json, else None:
+    a start before today (local), or a current op broadcast that is live or testing (today's stream still runs)."""
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo('America/Los_Angeles')
+    op = ROOT / 'runs' / run / 'op'
+    if not op.is_dir():
+        return f'no run directory {op}'
+    instant = datetime.datetime.fromisoformat(start.replace('Z', '+00:00')).astimezone(tz).date()
+    today = datetime.datetime.fromtimestamp(now or datetime.datetime.now().timestamp(), tz).date()
+    if instant < today:
+        return f'the broadcast starts {instant}, before today ({today})'
+    current = op / 'broadcast.json'
+    if current.exists():
+        bid = json.loads(current.read_text()).get('id')
+        q = urllib.parse.urlencode({'id': bid, 'part': 'status'})
+        # a read, also in a dry run: the refusal must show before anything is created
+        rows = (read_api or Api(False)).call('GET', API + '/liveBroadcasts?' + q).get('items', []) if bid else []
+        status = rows[0]['status']['lifeCycleStatus'] if rows else None
+        if status in ('live', 'testing'):
+            return f'the current broadcast {bid} in {current} is {status}: stop the stream (C) first'
+    return None
+
+
+def install(run, receipt):
+    target = ROOT / 'runs' / run / 'op' / 'broadcast.json'
+    tmp = target.with_suffix('.tmp')
+    tmp.write_text(receipt.read_text())
+    tmp.replace(target)
+    print(f'installed {receipt} as {target}')
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='command', required=True)
@@ -78,6 +113,8 @@ def main():
     p.add_argument('--execute', action='store_true')
     # Nick d39: test videos are unlisted so they stay out of the channel feed
     p.add_argument('--privacy', choices=('unlisted', 'public', 'private'), default='unlisted')
+    # (cp27e) put the receipt in place for daily_run's stream start (the 09:55 copy)
+    p.add_argument('--install', metavar='RUN')
     args = ap.parse_args()
     if args.command == 'streams':
         api, token = Api(False), ''
@@ -90,7 +127,17 @@ def main():
             if not token:
                 break
     else:
-        create(Api(not args.execute), broadcast_body(args.title, args.start, args.privacy), args.stream_id, args.receipt)
+        api = Api(not args.execute)
+        if args.install:
+            why = install_refusal(args.install, args.start)
+            if why:
+                raise SystemExit(f'--install refused: {why}')
+        create(api, broadcast_body(args.title, args.start, args.privacy), args.stream_id, args.receipt)
+        if args.install:
+            if api.dry:
+                print(f'would install {args.receipt} as runs/{args.install}/op/broadcast.json')
+            else:
+                install(args.install, args.receipt)
 
 
 if __name__ == '__main__':

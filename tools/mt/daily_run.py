@@ -145,6 +145,59 @@ def server_watch(op, run, daily, phase, day, now):
     return ('server', sv, 'restarted' if ok else 'restart failed')
 
 
+def stream_auto(daily, day):
+    """(cp27e, note-mt309-z31) daily.json's stream_auto: true, a list of days, or {day: true}. Absent = off."""
+    v = daily.get('stream_auto')
+    return v is True or (isinstance(v, list) and day in v) or (isinstance(v, dict) and bool(v.get(day)))
+
+
+def stream_launch(op, run, daily, day, action):
+    """stream_day.py start|stop, detached so this loop never waits, once per day and action, only on a stream_auto
+    day. Recorded in daily.json before the launch: a daily_run restart never starts a day's stream twice."""
+    if not stream_auto(daily, day):
+        return None
+    d = daily.setdefault('days', {}).setdefault(day, {})
+    key = 'stream_' + action
+    if key in d:
+        return None
+    args = [sys.executable, str(ROOT/'tools/mt/stream_day.py'), action, run]
+    if action == 'stop' and (d.get('stream_start') or {}).get('pid'):
+        args += ['--after-pid', str(d['stream_start']['pid'])]
+    d[key] = dict(at=time.time()); write(op/'daily.json', daily)
+    with (op/'stream-day.log').open('a') as log:
+        p = subprocess.Popen(args, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                             start_new_session=True)
+    d[key]['pid'] = p.pid; write(op/'daily.json', daily)
+    return p.pid
+
+
+def stream_check(op, run, daily, day):
+    """In a stream_auto session whose start has finished: a live session or a ready staging whose supervisor is gone
+    (chonk restarted) needs section D by hand (the broadcast is still live, so D needs A for a new one). Alerts once."""
+    d = (daily.get('days') or {}).get(day) or {}
+    st = d.get('stream_start')
+    if not stream_auto(daily, day) or not st or 'stream_stop' in d or 'stream_needs_d' in d:
+        return False
+    try:
+        os.kill(int(st.get('pid')), 0); return False   # still starting
+    except (OSError, ValueError, TypeError):
+        pass
+    import public_session, public_stream
+    session = read(op/'public-session.json', {}) or {}
+    stream = read(op/'public-stream.json', {}) or {}
+    gone = []
+    if session.get('phase') == 'live' and not public_session.owned_pid(session.get('pid'), run):
+        gone.append('public session')
+    if stream.get('phase') in ('starting', 'ready') and not public_stream.owned(stream, run):
+        gone.append('public stream')
+    if not gone:
+        return False
+    d['stream_needs_d'] = time.time()
+    alert(op, 'stream-needs-section-d', f"{' and '.join(gone)} supervisor gone (chonk restarted?): run section D by hand "
+          f"(stop --keep-world, stream stop, A --install, B)")
+    return True
+
+
 def window_of(now, window, tz):
     """(local date, window start epoch, window end epoch) for the day of `now`."""
     local = datetime.datetime.fromtimestamp(now, tz)
@@ -290,6 +343,7 @@ def step(run, window, tz, execute, now=None):
         daily.setdefault('days', {})[day] = dict(start=now, minutes=action[1], versions=versions, changed=changed or None)
         daily['paused'] = False
         full_run.event(op, 'session-started', day=day, minutes=action[1])
+        stream_launch(op, run, daily, day, 'start')
     elif action[0] == 'adopt':
         with lock(op/'agents.lock'):
             state = read(op/'full-run.json')
@@ -304,6 +358,7 @@ def step(run, window, tz, execute, now=None):
         daily.setdefault('days', {})[day] = dict(start=now, minutes=action[1], adopted=True, versions=versions, changed=changed or None)
         daily['paused'] = False
         full_run.event(op, 'session-adopted', day=day, minutes=action[1])
+        stream_launch(op, run, daily, day, 'start')
     elif action[0] == 'hold':
         with lock(op/'agents.lock'):
             state = read(op/'full-run.json')
@@ -315,6 +370,7 @@ def step(run, window, tz, execute, now=None):
     elif action[0] == 'watch':
         if not watcher_alive(run):
             start_watcher(op, run); alert(op, 'daily-watch-restarted', f'{run}: the watch was not running in the window')
+        stream_check(op, run, daily, day)
     elif action[0] == 'end':
         with lock(op/'agents.lock'):
             state = read(op/'full-run.json')
@@ -326,6 +382,7 @@ def step(run, window, tz, execute, now=None):
         full_run.event(op, 'session-ended', day=day, why='window')
         stall_check(op, run, daily, day)
         announce_day(op, daily, day, window, 'end')
+        stream_launch(op, run, daily, day, 'stop')
     elif action[0] == 'pause':
         full_run.pause_world(True); daily['paused'] = True
         why = 'a seat reached its stop' if state['phase'] == 'session-stopped' else 'the shift ended'
@@ -335,6 +392,7 @@ def step(run, window, tz, execute, now=None):
         full_run.event(op, 'session-ended', day=sday, why=why)
         stall_check(op, run, daily, sday)
         announce_day(op, daily, sday, window, 'quota' if state['phase'] == 'session-stopped' else 'end', stop.get('until'))
+        stream_launch(op, run, daily, sday, 'stop')   # (z31 answer 2) a quota stop stops the stream too
     elif action[0] == 'wait' and daily.get('waiting') != [day, action[1]]:
         daily['waiting'] = [day, action[1]]; alert(op, 'daily-waiting', action[1])
     # the start line once the public session is live (it starts a minute or two after the session)
