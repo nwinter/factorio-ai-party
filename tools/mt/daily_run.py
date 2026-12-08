@@ -19,6 +19,7 @@ starts late in a window only with at least MIN_MINUTES left. The operator's own 
 Without --execute it prints what one step would do."""
 import argparse
 import datetime
+import fcntl
 import json
 import os
 import subprocess
@@ -198,6 +199,33 @@ def stream_check(op, run, daily, day):
     alert(op, 'stream-needs-section-d', f"{' and '.join(gone)} supervisor gone (chonk restarted?): run section D by hand "
           f"(stop --keep-world, stream stop, A --install, B)")
     return True
+HOLD_LOCK_S = 300
+
+
+def agents_lock_within(path, seconds):
+    """The open, locked agents.lock within `seconds` (closing it releases), else None."""
+    end = time.monotonic() + seconds
+    handle = open(path, 'a+')
+    while True:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB); return handle
+        except BlockingIOError:
+            if time.monotonic() >= end:
+                handle.close(); return None
+            time.sleep(1)
+
+
+def pending_hold(op, daily, now):
+    """A hold that found agents.lock busy, retried at each step until it holds (or the server reads up)."""
+    day = daily.get('hold_pending')
+    if not day:
+        return None
+    state = read(op/'full-run.json', {}) or {}
+    if state.get('phase') != 'running':
+        daily.pop('hold_pending', None); return None
+    return hold_for_server(op, daily, day, now)
+
+
 def hold_for_server(op, daily, day, now):
     """(cp27d, note-mt309-z30/z31) The first failed restart in a session holds every seat, as the window's end does,
     so no seat keeps calling a dead server. Unless the server reads up again: a restart that failed on a blip while
@@ -205,10 +233,20 @@ def hold_for_server(op, daily, day, now):
     shift once the server is up (the server watch comes first in each step). Returns the seats held."""
     sv = server_status()
     if sv == 'up':
+        daily.pop('hold_pending', None)
         alert(op, 'server-restart-failed-but-up', 'the restart failed but the server reads up: seats not held')
         return []
     held = []
-    with lock(op/'agents.lock', blocking=True):   # waits for a watch mid-cycle: the hold must not be skipped
+    handle = agents_lock_within(op/'agents.lock', HOLD_LOCK_S)
+    if handle is None:
+        # (operator 16:21) a watch hung on the dead server with the lock held must not hang this loop: retry the
+        # hold at the next step, alerting once a day
+        daily['hold_pending'] = day
+        if daily.get('hold_lock_alert') != day:
+            daily['hold_lock_alert'] = day
+            alert(op, 'seat-hold-failed', f'lock busy: agents.lock held over {HOLD_LOCK_S} s; the hold retries each step')
+        return []
+    with handle:
         state = read(op/'full-run.json')
         for a in state['agents'].values():
             try:
@@ -217,6 +255,7 @@ def hold_for_server(op, daily, day, now):
                 alert(op, 'seat-hold-failed', f"{a['name']}: {e}")
             a['held'] = True; a['hold_reason'] = 'server'; a['completed'] = True; held.append(a['name'])
         state['phase'] = 'server-held'; write(op/'full-run.json', state)
+    daily.pop('hold_pending', None)
     daily['paused'] = True   # nothing to pause on a dead server; a later restart pauses the world (phase not running)
     d = daily.setdefault('days', {}).setdefault(day, {}); d.update(end=now, end_why='server failed')
     full_run.event(op, 'session-ended', day=day, why='server', seats=sorted(held))
@@ -348,6 +387,9 @@ def step(run, window, tz, execute, now=None):
     dpath = op/'daily.json'
     daily = read(dpath, {}) or {}
     state = read(op/'full-run.json'); assert state, 'no full-run.json'
+    if execute and daily.get('hold_pending'):
+        pending_hold(op, daily, now); write(dpath, daily)
+        state = read(op/'full-run.json')
     if execute:
         did = server_watch(op, run, daily, state['phase'], window_of(now, window, tz)[0], now)
         if did:
