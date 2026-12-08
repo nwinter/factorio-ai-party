@@ -89,7 +89,35 @@ def wait_for(op, key, want, seconds, step=3):
 
 
 def start(run, now=None):
+    """(operator 16:07) any exception, also in the guard's YouTube read, alerts stream-start-failed"""
     op = op_dir(run); day = today(now)
+    try:
+        return _start(op, run, day)
+    except Exception as e:
+        failed(op, day, 'start', e)
+        return 'failed'
+
+
+def stop(run, now=None, start_pid=None):
+    """(operator 16:07) any exception alerts stream-stop-failed"""
+    op = op_dir(run); day = today(now)
+    try:
+        return _stop(op, run, day, start_pid)
+    except Exception as e:
+        failed(op, day, 'stop', e)
+        return 'failed'
+
+
+def failed(op, day, action, e):
+    detail = str(e) or type(e).__name__
+    try:
+        log_step(op, day, action, step='failed', result='failed', error=detail)
+    finally:
+        alert(op, f'stream-{action}-failed', f"{detail}; run {'B' if action == 'start' else 'C'} by hand"
+              + (' (play goes on)' if action == 'start' else ''))
+
+
+def _start(op, run, day):
     log_step(op, day, 'start', step='begin')
     p = phases(op, run)
     if p['session'] == 'live' and p['session_owned']:
@@ -99,7 +127,13 @@ def start(run, now=None):
         log_step(op, day, 'start', step='guard', result='refused', error=why)
         alert(op, 'stream-no-receipt', f'{why}: no stream today until A (--install) and B; play goes on'); return 'refused'
     try:
-        if not (p['stream'] in ('starting', 'ready') and p['stream_owned']):
+        if p['stream'] == 'starting' and p['stream_owned']:
+            # (operator 16:07) a staging started by hand and still starting: wait for it before the session start
+            phase = wait_for(op, 'public-stream.json', ('ready', 'failed', 'stopped'), 300)
+            log_step(op, day, 'start', step='waited for the staging', phase=phase)
+            if phase != 'ready':
+                raise RuntimeError(f'the staging started by hand reads {phase}, not ready, after 5 min')
+        elif not (p['stream'] == 'ready' and p['stream_owned']):
             rc, out = run_step(op, [APP_PYTHON, HERE/'public_stream.py', 'start', run], timeout=420)
             log_step(op, day, 'start', step='public_stream start', rc=rc, out=out[-200:])
             if rc != 0 or (read(op/'public-stream.json', {}) or {}).get('phase') != 'ready':
@@ -113,15 +147,13 @@ def start(run, now=None):
         if phase != 'live':
             raise RuntimeError(f'public session {phase}, not live')
     except Exception as e:
-        log_step(op, day, 'start', step='failed', result='failed', error=str(e))
-        alert(op, 'stream-start-failed', f'{e}; run B by hand (play goes on)'); return 'failed'
+        failed(op, day, 'start', e); return 'failed'
     video = (read(op/'broadcast.json', {}) or {}).get('id')
     log_step(op, day, 'start', step='live', result='live')
     alert(op, 'stream-live', f'{run}: the public stream is live (YouTube {video})'); return 'live'
 
 
-def stop(run, now=None, start_pid=None):
-    op = op_dir(run); day = today(now)
+def _stop(op, run, day, start_pid):
     log_step(op, day, 'stop', step='begin')
     # a late start still running: let it end first, then stop what it started
     for _ in range(100):
@@ -143,8 +175,7 @@ def stop(run, now=None, start_pid=None):
             if rc != 0:
                 raise RuntimeError(f'public_stream stop: rc {rc}: {out[-200:]}')
     except Exception as e:
-        log_step(op, day, 'stop', step='failed', result='failed', error=str(e))
-        alert(op, 'stream-stop-failed', f'{e}; run C by hand'); return 'failed'
+        failed(op, day, 'stop', e); return 'failed'
     log_step(op, day, 'stop', step='stopped', result='stopped')
     alert(op, 'stream-stopped', f'{run}: the public stream stopped (the broadcast is complete; the world is kept)')
     return 'stopped'
@@ -161,7 +192,15 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('action', choices=['start', 'stop']); p.add_argument('run'); p.add_argument('--after-pid', type=int)
     a = p.parse_args()
-    print(start(a.run) if a.action == 'start' else stop(a.run, start_pid=a.after_pid), flush=True)
+    try:
+        print(start(a.run) if a.action == 'start' else stop(a.run, start_pid=a.after_pid), flush=True)
+    except BaseException as e:
+        # the backstop: whatever escapes (an import, a log write) still wakes the operator
+        try:
+            alert(op_dir(a.run), f'stream-{a.action}-failed', f'{type(e).__name__}: {e}; run '
+                  f"{'B' if a.action == 'start' else 'C'} by hand")
+        finally:
+            raise
 
 
 if __name__ == '__main__':

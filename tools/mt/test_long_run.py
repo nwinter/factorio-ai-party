@@ -796,6 +796,37 @@ class FullRunCodexClaude(unittest.TestCase):
         self.assertEqual(daily_run.LINES['server'].format(start='10:00',end='14:00',when=''),
                          "Today's session stopped early: the game server failed. Play resumes at the next daily session, 10:00-14:00 PST.")
 
+    def test_hold_lock_wait_is_bounded_and_retried(self):
+        # (operator 16:21) a watch hung holding agents.lock: the hold waits HOLD_LOCK_S, alerts 'lock busy' once a day,
+        # leaves hold_pending, and the next step's retry holds once the lock is free
+        import daily_run,fcntl,time
+        with tempfile.TemporaryDirectory() as d:
+            op=Path(d);run_state.write(op/'full-run.json',dict(phase='running',agents={'g1':{'name':'g1'}}))
+            alerts=[];daily={}
+            busy=open(op/'agents.lock','a+');fcntl.flock(busy,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            with patch.object(daily_run,'HOLD_LOCK_S',0.3),patch.object(daily_run,'server_status',lambda:'down'),\
+                 patch.object(daily_run,'alert',lambda op,k,m:alerts.append((k,m))),patch.object(full_run,'stop_client',lambda a:None),\
+                 patch.object(full_run,'event',lambda *a,**k:None),patch.object(daily_run,'announce_day',lambda *a,**k:None):
+                t0=time.monotonic()
+                self.assertEqual(daily_run.hold_for_server(op,daily,'2026-12-08',1.0),[])
+                self.assertLess(time.monotonic()-t0,5)
+                self.assertEqual(daily['hold_pending'],'2026-12-08')
+                self.assertEqual(daily_run.pending_hold(op,daily,2.0),[])          # still busy: no second alert
+                self.assertEqual([k for k,_ in alerts],['seat-hold-failed']);self.assertIn('lock busy',alerts[0][1])
+                self.assertEqual(run_state.read(op/'full-run.json')['phase'],'running')
+                busy.close()
+                self.assertEqual(daily_run.pending_hold(op,daily,3.0),['g1'])
+                self.assertNotIn('hold_pending',daily)
+                self.assertEqual(run_state.read(op/'full-run.json')['phase'],'server-held')
+                self.assertIsNone(daily_run.pending_hold(op,daily,4.0))
+            # a pending hold whose server reads up again is dropped
+            run_state.write(op/'full-run.json',dict(phase='running',agents={}));daily={'hold_pending':'2026-12-08'}
+            with patch.object(daily_run,'server_status',lambda:'up'),patch.object(daily_run,'alert',lambda *a:None):
+                self.assertEqual(daily_run.pending_hold(op,daily,5.0),[]);self.assertNotIn('hold_pending',daily)
+        # step() retries a pending hold before its server watch
+        src=Path(daily_run.__file__).read_text().split('def step(')[1]
+        self.assertLess(src.index('pending_hold(op, daily, now)'),src.index('server_watch('))
+
     def test_server_held_day_ends_and_next_day_starts(self):
         # (cp27d) phase server-held through decide(): idle for the rest of that day, a fresh start the next day
         import daily_run

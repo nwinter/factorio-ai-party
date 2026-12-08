@@ -153,7 +153,7 @@ class Guard(unittest.TestCase):
 
 
 class StartStop(unittest.TestCase):
-    def go(self, fn, phases, steps, guard=None):
+    def go(self, fn, phases, steps, guard=None, on_sleep=None):
         alerts, ran = [], []
         with tempfile.TemporaryDirectory() as d:
             op = Path(d); state = {'s': dict(phases)}
@@ -164,8 +164,10 @@ class StartStop(unittest.TestCase):
                 for k, v in after.items(): run_state.write(op/k, dict(phase=v, pid=1))
                 return rc, 'out'
             with patch.object(stream_day, 'op_dir', lambda r: op), patch.object(stream_day, 'phases', lambda op, r: state['s']),\
-                 patch.object(stream_day, 'guard', lambda op, day: guard), patch.object(stream_day, 'run_step', run_step),\
-                 patch.object(stream_day, 'alert', lambda op, k, m: alerts.append((k, m))), patch.object(stream_day.time, 'sleep', lambda s: None):
+                 patch.object(stream_day, 'guard', guard if callable(guard) else lambda op, day: guard),\
+                 patch.object(stream_day, 'run_step', run_step),\
+                 patch.object(stream_day, 'alert', lambda op, k, m: alerts.append((k, m))),\
+                 patch.object(stream_day.time, 'sleep', (lambda s: on_sleep(op)) if on_sleep else (lambda s: None)):
                 out = fn('r', now=at(10))
                 log = run_state.read(op/'stream-day.json')
         return out, ran, alerts, log
@@ -192,6 +194,47 @@ class StartStop(unittest.TestCase):
         out, ran, alerts, log = self.go(stream_day.start, none, {'public_stream.py start': (1, {'public-stream.json': 'failed'})})
         self.assertEqual((out, ran, [k for k, _ in alerts]), ('failed', ['public_stream.py start'], ['stream-start-failed']))
         self.assertIn('run B by hand', alerts[0][1])
+
+    def test_any_exception_alerts(self):
+        # (operator 16:07) a YouTube or network error in the guard's read: stream-start-failed, not a bare traceback
+        none = dict(stream=None, stream_owned=False, session=None, session_owned=False)
+        def broken(op, day): raise OSError('youtube.googleapis.com: connection reset')
+        out, ran, alerts, log = self.go(stream_day.start, none, {}, guard=broken)
+        self.assertEqual((out, ran, [k for k, _ in alerts]), ('failed', [], ['stream-start-failed']))
+        self.assertIn('connection reset', alerts[0][1]); self.assertIn('run B by hand', alerts[0][1])
+        self.assertEqual(log['2026-12-07']['start']['result'], 'failed')
+        # the same for stop (here the state read fails)
+        alerts = []
+        with tempfile.TemporaryDirectory() as d, patch.object(stream_day, 'op_dir', lambda r: Path(d)),\
+             patch.object(stream_day, 'phases', side_effect=ValueError('bad json')),\
+             patch.object(stream_day, 'alert', lambda op, k, m: alerts.append((k, m))):
+            self.assertEqual(stream_day.stop('r', now=at(14)), 'failed')
+        self.assertEqual([k for k, _ in alerts], ['stream-stop-failed']); self.assertIn('run C by hand', alerts[0][1])
+        # the backstop in main(): whatever escapes still alerts, then the process fails as before
+        alerts = []
+        with tempfile.TemporaryDirectory() as d, patch.object(stream_day, 'op_dir', lambda r: Path(d)),\
+             patch.object(stream_day, 'start', side_effect=ImportError('no module public_session')),\
+             patch.object(stream_day, 'alert', lambda op, k, m: alerts.append((k, m))),\
+             patch.object(sys, 'argv', ['stream_day', 'start', 'r']), self.assertRaises(ImportError):
+            stream_day.main()
+        self.assertEqual([k for k, _ in alerts], ['stream-start-failed']); self.assertIn('ImportError', alerts[0][1])
+
+    def test_a_staging_still_starting_is_waited_for(self):
+        # (operator 16:07) B's first half started by hand and still 'starting': wait for ready, then the session only
+        starting = dict(stream='starting', stream_owned=True, session=None, session_owned=False)
+        ticks = {'n': 0}
+        def becomes_ready(op):
+            ticks['n'] += 1
+            if ticks['n'] == 5: run_state.write(op/'public-stream.json', dict(phase='ready', pid=1))
+        session = {'public_session.py start': (0, {'public-session.json': 'live'})}
+        out, ran, alerts, log = self.go(stream_day.start, starting, session, on_sleep=becomes_ready)
+        self.assertEqual((out, ran), ('live', ['public_session.py start']))
+        self.assertGreaterEqual(ticks['n'], 5)
+        self.assertIn('waited for the staging', [s['step'] for s in log['2026-12-07']['start']['steps']])
+        # never ready within 5 min: alert, and no session start
+        out, ran, alerts, _ = self.go(stream_day.start, starting, session)
+        self.assertEqual((out, ran, [k for k, _ in alerts]), ('failed', [], ['stream-start-failed']))
+        self.assertIn('after 5 min', alerts[0][1])
 
     def test_stop(self):
         live = dict(stream='ready', stream_owned=True, session='live', session_owned=True)
