@@ -233,6 +233,72 @@ class PublicTest(unittest.TestCase):
         stream.restore_obs(obs, receipt)
         self.assertTrue(obs.recording)
 
+    def test_overlay_set_once_with_no_refresh_on_activate(self):
+        # (mt309 cp28a, note-mt309-z35) one write of the overlay's browser settings per B, none when they already
+        # match: shutdown when hidden, no restart_when_active; setup_audio writes none
+        overlay_writes = lambda obs: [b for n, b in obs.calls if n in ('SetInputSettings', 'CreateInput')
+                                      and b['inputName'] == 'mt overlay']
+        obs = FakeOBS(); stream.setup_obs(obs, 'http://127.0.0.1:8790/?audio=1', {})
+        (made,) = overlay_writes(obs)
+        self.assertEqual(made['inputSettings'], dict(stream.OVERLAY_SETTINGS, url='http://127.0.0.1:8790/?audio=1'))
+        self.assertTrue(made['inputSettings']['shutdown']); self.assertFalse(made['inputSettings']['restart_when_active'])
+        class Existing(FakeOBS):
+            have = {}
+            def __init__(self):
+                super().__init__(); self.inputs = [{'inputName': n} for n in ('mt background', 'mt camera', 'mt overlay')]
+            def call(self, name, body=None):
+                if name == 'GetInputSettings' and (body or {}).get('inputName') == 'mt overlay':
+                    self.calls.append((name, body)); return {'inputSettings': dict(self.have)}
+                return super().call(name, body)
+        url = 'http://127.0.0.1:8790/?audio=1'
+        same = Existing(); same.have = dict(stream.OVERLAY_SETTINGS, url=url, css='')
+        stream.setup_obs(same, url, {})
+        self.assertEqual(overlay_writes(same), [])
+        old = Existing(); old.have = dict(stream.OVERLAY_SETTINGS, url=url, shutdown=True, restart_when_active=True)
+        stream.setup_obs(old, url, {})
+        (write,) = overlay_writes(old)
+        self.assertEqual(write['inputSettings'], {'restart_when_active': False})
+
+    def test_orphan_check_after_c(self):
+        # (mt309 cp28a) a renderer still busy, or OBS browser connections still trying the overlay's port, after C:
+        # obs-orphan-browser at once with the PIDs; a clean OBS alerts nothing; a failed read is kept, not alerted
+        class Done:
+            def __init__(self, out): self.stdout = json.dumps(out)
+        one = {'busy': {'pid': 44816, 'pct': 84.2, 'started': '2026-12-07 14:39:29', 'private_mb': 587},
+               'port': 8790, 'connections': 3}
+        receipt, scripts = {}, []
+        with mock.patch.object(stream, 'alert') as alert:
+            found = stream.check_orphans(Path('/nonexistent/op'), receipt, 8790,
+                                         run=lambda script, timeout: scripts.append(script) or Done(one))
+        self.assertEqual(found['busy'][0]['pid'], 44816)
+        self.assertEqual(alert.call_args[0][1], 'obs-orphan-browser')
+        self.assertIn('pid 44816', alert.call_args[0][2]); self.assertIn('127.0.0.1:8790', alert.call_args[0][2])
+        self.assertIn('-RemotePort 8790', scripts[0]); self.assertNotIn('__', scripts[0])
+        for verb in ('Stop-Process', 'Remove-', 'Set-', 'Start-Process', 'Unregister'):
+            self.assertNotIn(verb, scripts[0])   # read-only
+        with mock.patch.object(stream, 'alert') as alert:
+            stream.check_orphans(Path('/nonexistent/op'), receipt, 8790,
+                                 run=lambda script, timeout: Done({'busy': [], 'port': 8790, 'connections': 0}))
+        alert.assert_not_called(); self.assertEqual(receipt['orphan_check']['busy'], [])
+        def fails(script, timeout): raise subprocess.TimeoutExpired('ssh', timeout)
+        with mock.patch.object(stream, 'alert') as alert:
+            self.assertIsNone(stream.check_orphans(Path('/nonexistent/op'), receipt, 8790, run=fails))
+        alert.assert_not_called(); self.assertIn('orphan_check_error', receipt)
+
+    def test_overlay_orphan_test_writes_and_dry_run(self):
+        # (mt309 cp28a) the Thursday test: old = B's two writes before cp28a, new = cp28a's one (none when equal);
+        # without --execute it touches nothing
+        import overlay_orphan_test as oot
+        url = oot.URL
+        old = oot.writes('old', url, {})
+        self.assertEqual([w.get('shutdown') for w in old], [False, True]); self.assertTrue(old[0]['restart_when_active'])
+        self.assertEqual(oot.writes('new', url, {}), [dict(stream.OVERLAY_SETTINGS, url=url)])
+        self.assertEqual(oot.writes('new', url, dict(stream.OVERLAY_SETTINGS, url=url)), [])
+        with mock.patch.object(oot.ps, 'pogwin_quiet') as remote, mock.patch.object(oot, 'OBS') as obs, \
+                mock.patch.object(sys, 'argv', ['x', '--settings', 'new']):
+            oot.main()
+        remote.assert_not_called(); obs.assert_not_called()
+
     def test_obs_live_refused_before_mutation(self):
         obs = FakeOBS(live=True)
         with self.assertRaises(RuntimeError): stream.setup_obs(obs, 'url', {})

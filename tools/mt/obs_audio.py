@@ -30,7 +30,8 @@ def setup_audio(obs, scene='mt-stream', overlay='mt overlay', bed='mt music bed'
                                  'inputSettings': settings, 'sceneItemEnabled': True})
     item = obs.call('GetSceneItemId', {'sceneName': scene, 'sourceName': bed})['sceneItemId']
     obs.call('SetSceneItemEnabled', {'sceneName': scene, 'sceneItemId': item, 'sceneItemEnabled': True})
-    obs.call('SetInputSettings', {'inputName': overlay, 'inputSettings': {'reroute_audio': True, 'shutdown': True}, 'overlay': True})
+    # (mt309 cp28a) the overlay's browser settings (reroute_audio, shutdown) are public_stream.setup_obs's, set once:
+    # a second write here recreated the page and could orphan the first
     for name, db in ((overlay, 0.0), (bed, MUSIC_DB)):
         obs.call('SetInputVolume', {'inputName': name, 'inputVolumeDb': db})
         obs.call('SetInputMute', {'inputName': name, 'inputMuted': False})
