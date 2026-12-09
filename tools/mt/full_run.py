@@ -17,7 +17,7 @@ import threading
 import time
 import traceback
 
-from run_state import ROOT, alert, command, lock, op_dir, pinned, read, write
+from run_state import ROOT, alert, command, lock, lock_within, op_dir, pinned, read, write
 from team_views import Reader
 sys.path[:0]=[str(ROOT/'tools'),str(ROOT/'tools/stream')]
 import quota_check
@@ -27,6 +27,7 @@ import pane_resume
 import announce
 import search_watch
 
+OPERATOR_LOCK_S=300   # (cp28c) how long shift/hold/release/shutdown wait for agents.lock
 ENV_KEYS=('PATH','HOME','USER','LOGNAME','SHELL','TMPDIR','LANG','TZ','HERDR_WORKSPACE_ID',
           'IMAC_HOST','IMAC_PYTHON',
           'MT_DIR','MT_FACTORIO_APP','MT_EXPECT_VERSION','MT_RCON_PORT','MT_GAME_PORT','MT_MODS_FILE',
@@ -482,8 +483,12 @@ def watch_agent(op,state,a,now,panes,hits,rooms,procs=None):
 
 
 def nudge(op,state,now):
+    # (cp28c, note-mt309-z44) only teams with a seat unheld and not resting: a held run opens no RCON here (on Dec 9 a dead
+    # server held agents.lock through this connect, and the operator's hold needed a retry loop)
+    teams={a['team'] for a in state['agents'].values() if not a.get('held') and a.get('rest_until',0)<=now}
+    if not teams:return
     reader=Reader()
-    for team in {a['team'] for a in state['agents'].values()}:
+    for team in teams:
         report=reader.op('idle_report',team=team)
         for row in report.get('agents') or []:
             a=state['agents'].get(row.get('name'))
@@ -572,7 +577,11 @@ def main():
     if a.action=='init':print(json.dumps(init(a.run,a.minutes,a.max_shifts,a.nudge_s)));return
     if a.action=='watch':watch(a.run);return
     if a.action=='status':print(json.dumps(read(op/'full-run.json'),indent=2));return
-    with lock(op/'agents.lock'):
+    # (cp28c, note-mt309-z44) wait for the watch's gap: it holds agents.lock through each loop's RCON calls
+    handle=lock_within(op/'agents.lock',OPERATOR_LOCK_S)
+    if handle is None:
+        raise SystemExit(f'agents.lock stayed busy for {OPERATOR_LOCK_S} s (the watch or another operator action holds it): nothing changed')
+    with handle:
         state=read(op/'full-run.json');assert state
         names=[n for n,r in state['agents'].items() if a.select in ('all',n,r['team'])]
         assert names,'unknown selection'
@@ -585,7 +594,8 @@ def main():
             indexes(op,state);write(op/'full-run.json',state)
             return
         if a.action in ('shift','release'):state['phase']='running'
-        change(op,state,names,a.minutes,reason='shift' if a.action=='shift' else a.action,hold=a.action=='hold')
+        # (cp28c) a hold keeps each seat's deadline (--minutes is a shift's and a release's)
+        change(op,state,names,None if a.action=='hold' else a.minutes,reason='shift' if a.action=='shift' else a.action,hold=a.action=='hold')
         indexes(op,state);write(op/'full-run.json',state)
 
 if __name__=='__main__':main()
