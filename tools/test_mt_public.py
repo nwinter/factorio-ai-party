@@ -83,6 +83,50 @@ class PublicTest(unittest.TestCase):
             finally:
                 bridge.shutdown(); bridge.server_close(); worker.join(5)
 
+    def test_udp_reply_from_the_targets_other_address(self):
+        # (mt309 cp28b, note-mt309-z38) the iMac's name resolves to two addresses in either order and its replies leave
+        # from one: a datagram sent to the LAN address comes back from 127.0.0.1 on the same port, as from the second
+        # address; a stranger's datagram is dropped
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            try:
+                probe.connect(('192.0.2.1', 9)); lan = probe.getsockname()[0]
+            except OSError:
+                lan = ''
+        if not lan or lan.startswith('127.'):
+            self.skipTest('no non-loopback IPv4 address')
+        a = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); b = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        stranger = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            a.bind((lan, 0)); port = a.getsockname()[1]; b.bind(('127.0.0.1', port)); stranger.bind(('127.0.0.1', 0))
+            a.settimeout(5)
+            real = socket.getaddrinfo
+            def resolve(host, *rest):
+                if host != 'imac.test':
+                    return real(host, *rest)
+                return [(socket.AF_INET, socket.SOCK_DGRAM, 17, '', (ip, port)) for ip in (lan, lan, '127.0.0.1')]
+            def server():
+                msg, addr = a.recvfrom(65535)
+                stranger.sendto(b'stranger', addr)
+                b.sendto(msg[::-1], addr)
+            worker = threading.Thread(target=server)
+            with mock.patch('udp_bridge.socket.getaddrinfo', resolve):
+                bridge = Bridge(0, ('imac.test', port))
+                bridge.start()
+                try:
+                    worker.start()
+                    with socket.create_connection(bridge.server_address, timeout=5) as tcp:
+                        tcp.sendall(struct.pack('!H', 4) + b'ping')
+                        buf = b''
+                        while len(buf) < 6:
+                            chunk = tcp.recv(65536)
+                            self.assertTrue(chunk, 'bridge closed before the reply')
+                            buf += chunk
+                        self.assertEqual(frames(buf), ([b'gnip'], b''))
+                finally:
+                    bridge.shutdown(); bridge.server_close(); worker.join(5)
+        finally:
+            a.close(); b.close(); stranger.close()
+
     def test_public_projection(self):
         state = {'now': 100, 'errors': {'password': 'SECRET'}, 'tokens': {'account': 'SECRET'},
                  'operator_requests': ['SECRET'], 'agents': [{'name': 'a', 'display_name': '<b>A</b>', 'path': 'SECRET'}],
