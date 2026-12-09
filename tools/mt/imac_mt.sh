@@ -134,8 +134,14 @@ Rcon('$rcon_host', $rcon_port, open('$pwfile').read().strip(), timeout=10).comma
   echo "stopped pid $pid"
   ;;
 status)
-  pid=$(remote "cat '$dir/server.pid' 2>/dev/null" || true)
-  if [ -n "$pid" ] && remote "kill -0 $pid 2>/dev/null"; then echo "running pid $pid: $(ready 2>/dev/null || echo 'RCON does not answer')"; else echo "not running"; fi
+  # (cp28c, note-mt309-z44) ssh's own failure (255 after remote's retries) reads "unreachable", never "not running"
+  rc=0; pid=$(remote "cat '$dir/server.pid' 2>/dev/null") || rc=$?
+  if [ $rc -eq 255 ]; then echo "unreachable: ssh to $host failed"; exit 0; fi
+  if [ -z "$pid" ]; then echo "not running"; exit 0; fi
+  rc=0; remote "kill -0 $pid 2>/dev/null" || rc=$?
+  if [ $rc -eq 255 ]; then echo "unreachable: ssh to $host failed"
+  elif [ $rc -eq 0 ]; then echo "running pid $pid: $(ready 2>/dev/null || echo 'RCON does not answer')"
+  else echo "not running"; fi
   ;;
 *) echo "usage: imac_mt.sh start SAVE.zip | stop | status" >&2; exit 64 ;;
 esac

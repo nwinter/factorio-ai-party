@@ -1062,4 +1062,149 @@ class ClaudeClient(unittest.TestCase):
                 self.assertFalse(full_run.live_client(dict(a,kind='codex')))
 
 
+class Unreachable(unittest.TestCase):
+    """(cp28c, note-mt309-z42/z44) Dec 9: the iMac went dark at 12:38; server_status raised TimeoutExpired, so nothing
+    counted or held, and the operator's hold needed a retry loop for agents.lock."""
+
+    def test_status_timeout_and_ssh_failure_read_unreachable(self):
+        import daily_run, subprocess
+        class R:
+            def __init__(s,out):s.stdout=out;s.stderr='';s.returncode=0
+        def timeout(*a,**k):raise subprocess.TimeoutExpired('imac_mt.sh',180)
+        with patch.object(daily_run.subprocess,'run',timeout):self.assertEqual(daily_run.server_status(),'unreachable')
+        for out,want in (('unreachable: ssh to imac.local failed','unreachable'),('not running','down'),
+                         ('running pid 7: tick 5','up'),('running pid 7: RCON does not answer','hung')):
+            with patch.object(daily_run.subprocess,'run',lambda *a,**k:R(out)):self.assertEqual(daily_run.server_status(),want)
+        # imac_mt.sh status: ssh's own failure (255) reads unreachable, a missing pid file reads not running
+        import os, stat
+        with tempfile.TemporaryDirectory() as d:
+            for rc,want in ((255,'unreachable'),(1,'not running')):
+                fake=Path(d)/'ssh';fake.write_text(f'#!/bin/sh\nexit {rc}\n');fake.chmod(fake.stat().st_mode|stat.S_IEXEC)
+                env=dict(os.environ,PATH=d+':'+os.environ['PATH']);env.pop('POG_CLAIM_OWNER',None)
+                out=subprocess.run([str(daily_run.IMAC_MT),'status'],capture_output=True,text=True,env=env,timeout=60).stdout
+                self.assertTrue(out.startswith(want),out)
+
+    def test_unreachable_in_a_session_holds_then_a_later_restart_pauses(self):
+        import daily_run
+        reads,alerts,events,lines,stops,runs,pauses,notices=[],[],[],[],[],[],[],[]
+        status=['up']
+        def sv():reads.append(status[0]);return status[0]
+        def no_save(r):raise AssertionError('newest_save needs the iMac')
+        class R:
+            returncode=0;stdout='';stderr=''
+        with tempfile.TemporaryDirectory() as d:
+            op=Path(d)
+            agents={n:dict(name=n,team='t',deadline=9e9) for n in ('g1','b1')}
+            run_state.write(op/'full-run.json',dict(phase='running',agents=agents))
+            daily={'window':'10:00-14:00'}
+            with patch.object(daily_run,'server_status',sv),patch.object(daily_run,'newest_save',no_save),\
+                 patch.object(daily_run.subprocess,'run',lambda args,**k:(runs.append(args[1:]),R())[1]),\
+                 patch.object(daily_run,'stall_check',lambda *a,**k:None),patch.object(full_run,'stop_client',lambda a:stops.append(a['name'])),\
+                 patch.object(daily_run,'alert',lambda op,k,m:alerts.append((k,str(m)))),\
+                 patch.object(full_run,'event',lambda op,k,**kw:events.append(k)),\
+                 patch.object(daily_run,'announce_day',lambda op,dl,day,w,kind,until=None:lines.append(kind)),\
+                 patch.object(daily_run,'stream_launch',lambda op,r,dl,day,action:lines.append('stream-'+action)),\
+                 patch.object(full_run,'pause_world',lambda p=True:pauses.append(p)),\
+                 patch.object(daily_run,'restart_notice',lambda op,m:notices.append(m) or ['g1']):
+                self.assertIsNone(daily_run.server_watch(op,'r',daily,'running','2026-12-09',1900.0))
+                self.assertEqual(daily['server_last_up'],1900.0)
+                status[0]='unreachable'
+                self.assertEqual(daily_run.server_watch(op,'r',daily,'running','2026-12-09',2000.0),('server','unreachable',1))
+                self.assertEqual(daily_run.server_watch(op,'r',daily,'running','2026-12-09',2210.0),('server','unreachable','held'))
+                self.assertEqual(runs,[]);self.assertEqual(reads,['up','unreachable','unreachable'])   # not read again by the hold
+                state=run_state.read(op/'full-run.json');self.assertEqual(state['phase'],'server-held')
+                self.assertTrue(all(a['held'] and a['hold_reason']=='server' and a['completed'] for a in state['agents'].values()))
+                self.assertEqual(sorted(stops),['b1','g1']);self.assertEqual(lines,['server','stream-stop'])
+                self.assertEqual([k for k,_ in alerts],['seats-held-server']);self.assertIn('the iMac is unreachable: 2 seats held',alerts[0][1])
+                self.assertEqual(daily['days']['2026-12-09']['end_why'],'server failed');self.assertTrue(daily['paused'])
+                # held now: later unreachable steps change nothing and alert once a day
+                for i in range(3):r=daily_run.server_watch(op,'r',daily,'server-held','2026-12-09',2500.0+i)
+                self.assertEqual(r,('server','unreachable',5));self.assertEqual([k for k,_ in alerts].count('server-unreachable'),1)
+                self.assertEqual(runs,[]);self.assertEqual(pauses,[])
+                # the iMac answers, the server is down: restarted from the newest save, the world paused (phase not
+                # running), and the notice counts from the save to the outage's start (1900), not to now
+                status[0]='down'
+                with patch.object(daily_run,'newest_save',lambda r:['/x/r-auto-03.zip',1000.0]):
+                    self.assertEqual(daily_run.server_watch(op,'r',daily,'server-held','2026-12-09',9000.0),('server','down','restarted'))
+                self.assertEqual(runs,[['start','imac:/x/r-auto-03.zip']]);self.assertEqual(pauses,[True]);self.assertEqual(notices,[15.0])
+                # no read-up before the outage (or a save after it): no number
+                daily.pop('server_last_up');daily['restarts']=[];runs.clear()
+                with patch.object(daily_run,'newest_save',lambda r:['/x/r-auto-03.zip',1000.0]):
+                    for i in range(2):daily_run.server_watch(op,'r',daily,'server-held','2026-12-09',9100.0+i)
+                self.assertEqual(notices,[15.0,None])
+
+    def test_restart_notice_without_the_outage_start_has_no_number(self):
+        import daily_run, team_views
+        sent=[]
+        class R:
+            def op(self,action,args,team=None):sent.append(args['text'])
+        with tempfile.TemporaryDirectory() as d,patch.object(team_views,'Reader',R):
+            run_state.write(Path(d)/'full-run.json',{'agents':{'g1':{'name':'g1','team':'green'}}})
+            self.assertEqual(daily_run.restart_notice(Path(d),None),['g1'])
+        self.assertEqual(sent,[daily_run.RESTART_NOTICE_UNKNOWN]);self.assertIn('a save from before the outage',sent[0])
+        self.assertFalse(any(c.isdigit() for c in sent[0]))
+
+    def test_unreachable_step_at_the_window_start_starts_nothing(self):
+        import daily_run
+        from zoneinfo import ZoneInfo
+        tz=ZoneInfo('America/Los_Angeles');at=lambda h,m=0:__import__('datetime').datetime(2026,12,10,h,m,tzinfo=tz).timestamp()
+        def never(*a,**k):raise AssertionError('no session while the iMac is unreachable')
+        with tempfile.TemporaryDirectory() as d:
+            op=Path(d)
+            run_state.write(op/'full-run.json',{'phase':'shifts-complete','max_shifts':4,'agents':{'g1':{'name':'g1','shift':4,'folder':d,'held':True,'completed':True}}})
+            run_state.write(op/'daily.json',{'paused':True,'days':{'2026-12-09':{'end_why':'ended at the window'}}})
+            with patch.object(daily_run,'op_dir',lambda r:op),patch.object(daily_run,'pinned',lambda:None),\
+                 patch.object(daily_run,'server_status',lambda:'unreachable'),patch.object(daily_run,'rooms_for',lambda s,n:({},{'g1':1})),\
+                 patch.object(full_run,'change',never),patch.object(full_run,'pause_world',never),patch.object(daily_run,'newest_save',never),\
+                 patch.object(daily_run,'alert',lambda *a:None):
+                self.assertEqual(daily_run.step('r','10:00-14:00',tz,True,now=at(10)),('server','unreachable',1))
+                self.assertEqual(daily_run.step('r','10:00-14:00',tz,True,now=at(10,0)+30),('server','unreachable',2))
+            daily=run_state.read(op/'daily.json');self.assertNotIn('2026-12-10',daily['days'])
+            self.assertEqual(run_state.read(op/'full-run.json')['phase'],'shifts-complete')
+        # and with no unreachable iMac the same step starts the day (the guard above is the status, not the state)
+        self.assertEqual(daily_run.decide({'phase':'shifts-complete','agents':{'g1':{}}},{'paused':True,'days':{}},at(10),'10:00-14:00',tz,{},{'g1':1}),('start',240))
+
+    def test_operator_hold_waits_for_the_lock_and_keeps_deadlines(self):
+        import fcntl, threading, time
+        calls=[]
+        def change(op,state,names,minutes=None,reason='shift',hold=False):calls.append((tuple(names),minutes,reason,hold))
+        with tempfile.TemporaryDirectory() as d:
+            op=Path(d)
+            run_state.write(op/'full-run.json',{'phase':'running','agents':{'g1':{'name':'g1','team':'green','deadline':123.0}}})
+            run_state.write(op/'full-env.json',{})
+            ready=threading.Event()
+            def busy(seconds):
+                with open(op/'agents.lock','a+') as h:
+                    fcntl.flock(h,fcntl.LOCK_EX);ready.set();time.sleep(seconds)
+            with patch.object(full_run,'op_dir',lambda r:op),patch.object(full_run,'pinned',lambda:None),\
+                 patch.object(full_run,'change',change),patch.object(full_run,'indexes',lambda *a:None):
+                t=threading.Thread(target=busy,args=(2,));t.start();ready.wait(5)
+                t0=time.monotonic()
+                with patch.object(sys,'argv',['full_run.py','hold','r','--execute']):full_run.main()
+                waited=time.monotonic()-t0;t.join()
+                self.assertGreater(waited,1.0);self.assertLess(waited,10)
+                self.assertEqual(calls,[(('g1',),None,'hold',True)])   # a hold keeps the deadline
+                # past the bound: a clear error, nothing changed
+                calls.clear();ready.clear()
+                t=threading.Thread(target=busy,args=(2,));t.start();ready.wait(5)
+                with patch.object(full_run,'OPERATOR_LOCK_S',0.3),patch.object(sys,'argv',['full_run.py','hold','r','--execute']):
+                    with self.assertRaises(SystemExit) as e:full_run.main()
+                t.join()
+                self.assertIn('agents.lock stayed busy for 0.3 s',str(e.exception));self.assertEqual(calls,[])
+                # a shift still passes its minutes
+                with patch.object(sys,'argv',['full_run.py','shift','r','--minutes','30','--execute']):full_run.main()
+                self.assertEqual(calls,[(('g1',),30,'shift',False)])
+
+    def test_nudge_opens_no_reader_when_every_seat_is_held(self):
+        a=dict(name='a',team='green',started=0,folder='unused',tree='unused',held=True)
+        state={'agents':{'a':a,'b':dict(a,name='b',team='blue',held=False,rest_until=20000)}}
+        reader=unittest.mock.Mock(side_effect=AssertionError('no RCON for a held run'))
+        with patch.object(full_run,'Reader',reader):full_run.nudge(Path('/unused'),state,10000)
+        reader.assert_not_called()
+        state['agents']['b']['rest_until']=0
+        r=unittest.mock.Mock();r.op.return_value={'agents':[]}
+        with patch.object(full_run,'Reader',return_value=r) as made:full_run.nudge(Path('/unused'),state,10000)
+        made.assert_called_once();self.assertEqual([c.kwargs['team'] for c in r.op.call_args_list],['blue'])
+
+
 if __name__=='__main__':unittest.main()

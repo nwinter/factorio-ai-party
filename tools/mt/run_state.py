@@ -69,6 +69,19 @@ def alert(op, event, detail):
             fcntl.flock(out, fcntl.LOCK_EX)
             out.write(json.dumps(row)+'\n'); out.flush()
 
+def lock_within(path, seconds):
+    """(cp28c, from daily_run's agents_lock_within) The open, locked file within `seconds` (closing it releases), else
+    None: a watch hung on a dead server holds agents.lock for a minute at a time, with short gaps."""
+    end = time.monotonic() + seconds
+    handle = open(path, 'a+')
+    while True:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB); return handle
+        except BlockingIOError:
+            if time.monotonic() >= end:
+                handle.close(); return None
+            time.sleep(min(1, max(0.05, end - time.monotonic())))
+
 @contextlib.contextmanager
 def lock(path, blocking=False):
     with Path(path).open('a+') as handle:

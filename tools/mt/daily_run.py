@@ -19,7 +19,6 @@ starts late in a window only with at least MIN_MINUTES left. The operator's own 
 Without --execute it prints what one step would do."""
 import argparse
 import datetime
-import fcntl
 import json
 import os
 import subprocess
@@ -27,7 +26,7 @@ import sys
 import time
 from zoneinfo import ZoneInfo
 
-from run_state import ROOT, alert, lock, op_dir, pinned, read, write
+from run_state import ROOT, alert, lock, lock_within, op_dir, pinned, read, write
 import full_run
 
 MIN_MINUTES = 30
@@ -37,8 +36,14 @@ IMAC_MT = ROOT/'tools/mt/imac_mt.sh'
 
 
 def server_status():
-    """'up' | 'hung' (the process lives, RCON does not answer) | 'down'."""
-    out = subprocess.run([str(IMAC_MT), 'status'], capture_output=True, text=True, timeout=180).stdout.strip()
+    """'up' | 'hung' (the process lives, RCON does not answer) | 'down' | 'unreachable' (cp28c, note-mt309-z42/z44:
+    the iMac does not answer ssh, or the status call times out; on Dec 9 it raised TimeoutExpired, so nothing counted)."""
+    try:
+        out = subprocess.run([str(IMAC_MT), 'status'], capture_output=True, text=True, timeout=180).stdout.strip()
+    except subprocess.TimeoutExpired:
+        return 'unreachable'
+    if out.startswith('unreachable'):
+        return 'unreachable'
     if out.startswith('running'):
         return 'hung' if 'RCON does not answer' in out else 'up'
     return 'down'
@@ -93,17 +98,23 @@ def stall_check(op, run, daily, day, before_restart=False):
 RESTART_NOTICE = ('Note from the run: the game server restarted after a fault, and the world went back to a save from about '
                   '{m} ago. What you did or wrote down in {last} did not happen in the world as it is now; '
                   'check the current state before you continue.')
+RESTART_NOTICE_UNKNOWN = ('Note from the run: the game server restarted after a fault, and the world went back to a save from '
+                          'before the outage. Some of what you did or wrote down just before the outage did not happen in '
+                          'the world as it is now; check the current state before you continue.')
 
 
 def restart_notice(op, minutes):
     """(operator on pubt1) The same line to every seat after a server restart: how far the world went back. No team or
-    rival facts. Returns the seats told."""
+    rival facts. Returns the seats told. (cp28c) minutes None (the outage start unknown): no number."""
     from team_views import Reader
     state = read(op/'full-run.json', {}) or {}
     reader, told = Reader(), []
-    n = max(1, round(minutes))
-    text = RESTART_NOTICE.format(m='1 minute' if n == 1 else f'{n} minutes',
-                                 last='that last minute' if n == 1 else f'those last {n} minutes')
+    if minutes is None:
+        text = RESTART_NOTICE_UNKNOWN
+    else:
+        n = max(1, round(minutes))
+        text = RESTART_NOTICE.format(m='1 minute' if n == 1 else f'{n} minutes',
+                                     last='that last minute' if n == 1 else f'those last {n} minutes')
     for a in state.get('agents', {}).values():
         try:
             reader.op('tell', {'to': a['name'], 'text': text}, team=a['team']); told.append(a['name'])
@@ -116,9 +127,18 @@ def server_watch(op, run, daily, phase, day, now):
     """None when the server is fine; else what the watchdog did."""
     sv = server_status()
     if sv == 'up':
-        daily['server_bad'] = 0; return None
+        # (cp28c, note-mt309-z44) the outage starts after the last step that read up: the restart notice counts to it
+        daily['server_bad'] = 0; daily['server_last_up'] = now; return None
     daily['server_bad'] = daily.get('server_bad', 0) + 1
-    if daily['server_bad'] < (SERVER_DOWN_STEPS if sv == 'down' else SERVER_HUNG_STEPS):
+    if daily['server_bad'] < (SERVER_HUNG_STEPS if sv == 'hung' else SERVER_DOWN_STEPS):
+        return ('server', sv, daily['server_bad'])
+    if sv == 'unreachable':
+        # (cp28c, note-mt309-z42/z44) no restart attempt: newest_save and imac_mt.sh start need the iMac itself. A
+        # session holds every seat as a failed restart does; outside one nothing changes until the iMac answers.
+        if phase == 'running':
+            return ('server', sv, 'held' if hold_for_server(op, daily, day, now, sv) else 'hold pending')
+        if daily.get('unreachable_alert') != day:
+            daily['unreachable_alert'] = day; alert(op, 'server-unreachable', 'the iMac does not answer: no restart until it does')
         return ('server', sv, daily['server_bad'])
     done = [r for r in daily.get('restarts', []) if r.get('day') == day]
     if len(done) >= MAX_RESTARTS:
@@ -139,7 +159,10 @@ def server_watch(op, run, daily, phase, day, now):
     if ok and phase != 'running':
         full_run.pause_world(True)
     if ok:
-        daily['restarts'][-1]['told'] = restart_notice(op, (now - save[1]) / 60)
+        # (cp28c, note-mt309-z44) how far the world went back: from the save to the outage's start, never to now (a
+        # long outage is not lost play); unknown, or a save after it, gives no number
+        last_up = daily.get('server_last_up')
+        daily['restarts'][-1]['told'] = restart_notice(op, (last_up - save[1]) / 60 if last_up and last_up >= save[1] else None)
     alert(op, 'server-restarted' if ok else 'server-restart-failed',
           f"{sv}: from {save[0].rsplit('/', 1)[-1]} (saved {int((now - save[1]) / 60)} min before)" + ('' if ok else ': ' + (r.stdout + r.stderr)[-300:]))
     full_run.event(op, 'server-restarted', was=sv, save=save[0], ok=ok)
@@ -202,19 +225,6 @@ def stream_check(op, run, daily, day):
 HOLD_LOCK_S = 300
 
 
-def agents_lock_within(path, seconds):
-    """The open, locked agents.lock within `seconds` (closing it releases), else None."""
-    end = time.monotonic() + seconds
-    handle = open(path, 'a+')
-    while True:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB); return handle
-        except BlockingIOError:
-            if time.monotonic() >= end:
-                handle.close(); return None
-            time.sleep(1)
-
-
 def pending_hold(op, daily, now):
     """A hold that found agents.lock busy, retried at each step until it holds (or the server reads up)."""
     day = daily.get('hold_pending')
@@ -226,18 +236,19 @@ def pending_hold(op, daily, now):
     return hold_for_server(op, daily, day, now)
 
 
-def hold_for_server(op, daily, day, now):
+def hold_for_server(op, daily, day, now, sv=None):
     """(cp27d, note-mt309-z30/z31) The first failed restart in a session holds every seat, as the window's end does,
     so no seat keeps calling a dead server. Unless the server reads up again: a restart that failed on a blip while
     the old server still runs holds nothing. The day counts as ended; the next day's start gives all six a fresh
-    shift once the server is up (the server watch comes first in each step). Returns the seats held."""
-    sv = server_status()
+    shift once the server is up (the server watch comes first in each step). Returns the seats held. (cp28c) sv: the
+    status the caller just read (an unreachable iMac is not read twice)."""
+    sv = sv or server_status()
     if sv == 'up':
         daily.pop('hold_pending', None)
         alert(op, 'server-restart-failed-but-up', 'the restart failed but the server reads up: seats not held')
         return []
     held = []
-    handle = agents_lock_within(op/'agents.lock', HOLD_LOCK_S)
+    handle = lock_within(op/'agents.lock', HOLD_LOCK_S)
     if handle is None:
         # (operator 16:21) a watch hung on the dead server with the lock held must not hang this loop: retry the
         # hold at the next step, alerting once a day
@@ -259,7 +270,8 @@ def hold_for_server(op, daily, day, now):
     daily['paused'] = True   # nothing to pause on a dead server; a later restart pauses the world (phase not running)
     d = daily.setdefault('days', {}).setdefault(day, {}); d.update(end=now, end_why='server failed')
     full_run.event(op, 'session-ended', day=day, why='server', seats=sorted(held))
-    alert(op, 'seats-held-server', f'{sv} after a failed restart: {len(held)} seats held until the next daily session')
+    why = 'the iMac is unreachable' if sv == 'unreachable' else f'{sv} after a failed restart'
+    alert(op, 'seats-held-server', f'{why}: {len(held)} seats held until the next daily session')
     announce_day(op, daily, day, daily.get('window') or '10:00-14:00', 'server')
     stream_launch(op, op.parent.name, daily, day, 'stop')   # (z31 answer 3) a dead world is not streamed
     return held
