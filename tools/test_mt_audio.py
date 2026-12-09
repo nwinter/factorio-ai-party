@@ -156,6 +156,8 @@ class AudioTests(unittest.TestCase):
             self.assertNotIn(name,('StartStream','StartRecord'))
             for key in ('inputName','sourceName','sidechain_source'):
                 if key in body:self.assertTrue(body[key].startswith('mt '),body)
+        # (mt309 cp28a) the overlay's browser settings are setup_obs's alone: a second write recreated its page
+        self.assertFalse([b for n,b in obs.calls if n=='SetInputSettings' and b['inputName']=='mt overlay'])
         sources=[b for n,b in obs.calls if n=='CreateInput']
         self.assertEqual([s['inputKind'] for s in sources],['ffmpeg_source'])
         filters=[b for n,b in obs.calls if n=='CreateSourceFilter']

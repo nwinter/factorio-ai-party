@@ -40,6 +40,12 @@ REMOTE = 'D:/pog/mt-stream21' if os.environ.get('MT_EXPECT_VERSION') == '2.1.24'
 SSH = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ControlMaster=no', '-o', 'ControlPath=none']
 LOCK = Path.home() / '.local/state/pog/mt-public.lock'
 SPLIT_SETTINGS = {'RecSplitFile':'true', 'RecSplitFileType':'Time', 'RecSplitFileTime':'15'}
+# (mt309 cp28a, note-mt309-z33/z35) the overlay's browser settings, set once per B and only when they differ. Shut down
+# when hidden (a fresh page at each show), with no refresh on activate: OBS's show-create and activate-refresh raced
+# at the program switch, and 3 of 10 Bs left an orphaned page running (~0.9 core, +0.4 GB a day) after C.
+OVERLAY = 'mt overlay'
+OVERLAY_SETTINGS = {'width': 1920, 'height': 1080, 'fps': 30, 'shutdown': True, 'restart_when_active': False,
+                    'reroute_audio': True}
 
 
 def write(path, data):
@@ -93,6 +99,51 @@ def remote_watchdog(action):
 def heartbeat():
     # the content is a label only: the watchdog reads the file's LastWriteTime on pogwin's clock
     pogwin_quiet(f"Set-Content -LiteralPath '{REMOTE}/{HEARTBEAT}' -Value chonk", timeout=30)
+
+
+ORPHAN_BUSY = 50   # percent of one core over the sample: an idle hidden page is near 0, an orphan near 90
+
+ORPHAN_PS = r"""Start-Sleep -Seconds __WAIT__
+function Cpu { $h = @{}; Get-CimInstance Win32_Process -Filter "Name='obs-browser-page.exe'" | ForEach-Object {
+  $h[[string]$_.ProcessId] = [double]($_.KernelModeTime + $_.UserModeTime) / 1e7 }; $h }
+$a = Cpu; Start-Sleep -Seconds __SAMPLE__; $b = Cpu
+$busy = @(Get-CimInstance Win32_Process -Filter "Name='obs-browser-page.exe'" | Where-Object {
+    $_.CommandLine -match '--type=renderer' -and $a.ContainsKey([string]$_.ProcessId) } | ForEach-Object {
+  $pct = [math]::Round(($b[[string]$_.ProcessId] - $a[[string]$_.ProcessId]) / __SAMPLE__ * 100, 1)
+  if ($pct -ge __BUSY__) { [pscustomobject]@{ pid = $_.ProcessId; pct = $pct;
+    started = $_.CreationDate.ToString('yyyy-MM-dd HH:mm:ss'); private_mb = [math]::Round($_.PrivatePageCount / 1MB) } } })
+$ids = @(Get-Process obs-browser-page -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+$conns = @(Get-NetTCPConnection -RemotePort __PORT__ -ErrorAction SilentlyContinue | Where-Object { $ids -contains $_.OwningProcess })
+[pscustomobject]@{ busy = $busy; port = __PORT__; connections = $conns.Count } | ConvertTo-Json -Compress -Depth 3"""
+
+
+def orphan_check(port, wait=5, sample=10, run=None):
+    """(mt309 cp28a, note-mt309-z35) Read-only, after C (the overlay server and its reverse forward gone): OBS
+    browser renderers still busy (an orphaned mt overlay page renders at ~0.9 core), and OBS browser connections still
+    trying the overlay's port. {'busy': [{pid, pct, started, private_mb}], 'connections': n}."""
+    script = (ORPHAN_PS.replace('__WAIT__', str(int(wait))).replace('__SAMPLE__', str(int(sample)))
+              .replace('__BUSY__', str(ORPHAN_BUSY)).replace('__PORT__', str(int(port))))
+    out = json.loads((run or pogwin_quiet)(script, timeout=wait + sample + 60).stdout)
+    busy = out.get('busy') or []
+    out['busy'] = [busy] if isinstance(busy, dict) else list(busy)   # ConvertTo-Json unwraps a one-item array
+    return out
+
+
+def check_orphans(op, receipt, port, run=None):
+    """The check after C: the result in the receipt; obs-orphan-browser at once when a page outlived C."""
+    try:
+        found = orphan_check(port, run=run)
+    except Exception as e:
+        receipt['orphan_check_error'] = str(e)[-300:]
+        return None
+    receipt['orphan_check'] = dict(found, at=time.time())
+    if found['busy'] or found['connections']:
+        pages = ', '.join(f"pid {b['pid']} ({b['pct']}% of a core, {b['private_mb']} MB, since {b['started']})"
+                          for b in found['busy']) or 'none busy'
+        alert(op, 'obs-orphan-browser', f"after C an OBS browser page is still running: {pages}; "
+              f"{found['connections']} OBS browser connection(s) still trying 127.0.0.1:{port}. Leave the processes; "
+              "an OBS restart after C frees them")
+    return found
 
 
 def start_watchdog(op, receipt):
@@ -150,17 +201,21 @@ def setup_obs(obs, url, receipt, recovering=False):
         ('mt background', 'color_source_v3', {'color': 0xff201810, 'width': 1920, 'height': 1080}, (0, 0, 1920, 1080)),
         ('mt camera', 'game_capture', {'capture_mode': 'window', 'window': f"Factorio {os.environ.get('MT_EXPECT_VERSION', '2.0.77')}:Factorio:factorio-mtcam.exe",
                                      'priority': 2, 'capture_cursor': False, 'allow_transparency': False, 'capture_audio': False}, CAMERA_RECT),
-        ('mt overlay', 'browser_source', {'url': url, 'width': 1920, 'height': 1080, 'fps': 30,
-                                        'shutdown': False, 'restart_when_active': True}, (0, 0, 1920, 1080))]
+        (OVERLAY, 'browser_source', dict(OVERLAY_SETTINGS, url=url), (0, 0, 1920, 1080))]
     names = [i['inputName'] for i in obs.call('GetInputList')['inputs']]
     for order, (name, kind, settings, rect) in enumerate(specs):
         if name in names:
+            if name == OVERLAY:
+                # a settings write recreates the page: none when nothing differs
+                have = obs.call('GetInputSettings', {'inputName': name}).get('inputSettings', {})
+                settings = {k: v for k, v in settings.items() if have.get(k) != v}
             if name == 'mt camera':
                 # OBS can retain the closed client's last frame when the next isolated
                 # process has the same window title. Release that hook before rebinding.
                 obs.call('SetInputSettings', {'inputName': name, 'inputSettings': {'window': ''}, 'overlay': True})
                 time.sleep(1)
-            obs.call('SetInputSettings', {'inputName': name, 'inputSettings': settings, 'overlay': True})
+            if settings:
+                obs.call('SetInputSettings', {'inputName': name, 'inputSettings': settings, 'overlay': True})
             items = obs.call('GetSceneItemList', {'sceneName': SCENE})['sceneItems']
             if name not in [i['sourceName'] for i in items]:
                 obs.call('CreateSceneItem', {'sceneName': SCENE, 'sourceName': name, 'sceneItemEnabled': True})
@@ -235,6 +290,7 @@ def supervise(op, run):
     beats_stop = threading.Event()
     archivist = None
     memory = None
+    port = None
     try:
         tree = Path((op / 'launch-tree').read_text().strip())
         port = int(os.environ.get('POG_MT_PUBLIC_PORT', '8790'))
@@ -525,6 +581,8 @@ def supervise(op, run):
             bridge.server_close()
         if obs:
             obs.close()
+        if receipt.get('previous_scene') and port:
+            check_orphans(op, receipt, port)   # after the reverse forward closed: nothing may answer the port now
         if receipt['phase'] != 'failed':
             receipt['phase'] = 'stopped'
         receipt['stopped'] = time.time()
@@ -618,6 +676,8 @@ def recover(op, run, receipt):
             archive(op, run)
         except Exception as e:
             errors['cleanup_archive_error'] = str(e)
+    if receipt.get('previous_scene'):
+        check_orphans(op, receipt, int(os.environ.get('POG_MT_PUBLIC_PORT', '8790')))
     receipt.update(errors, phase='stopped', stopped=time.time(), recovered=dict(at=time.time(), leftovers=stopped, watchdog=watchdog))
     write(statefile, receipt)
     lock.close()
