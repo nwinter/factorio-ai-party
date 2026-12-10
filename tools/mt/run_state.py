@@ -18,6 +18,21 @@ DEFAULT_WAKE = Path('/Users/owner/code/pog-operator/mt300-wake.jsonl')
 MEDIA = Path(os.environ.get('POG_MEDIA') or Path.home()/'pog-media')
 TEAM_RUNS = MEDIA/'pog-runs'/'team-runs'
 
+# (cp28d, note-mt309-z47) The game server's host is a setting: IMAC_HOST (default imac.local). A host that is this
+# machine runs each "remote" command here directly (no ssh, so nothing in ~/.ssh changes); imac_mt.sh does the same.
+LOCAL_HOSTS = ('127.0.0.1', 'localhost', '::1')
+
+def server_host():
+    return os.environ.get('IMAC_HOST') or 'imac.local'
+
+def is_local(host=None):
+    return (host or server_host()) in LOCAL_HOSTS
+
+def host_path(path, host=None):
+    """An scp/rsync operand for PATH on the server's host: HOST:PATH, or PATH itself on this machine."""
+    host = host or server_host()
+    return path if is_local(host) else f'{host}:{path}'
+
 def read(path, default=None):
     try:
         return json.loads(Path(path).read_text())

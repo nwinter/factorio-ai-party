@@ -8,10 +8,11 @@ import re
 from pathlib import Path
 import shlex
 import signal
+import sys
 import time
 import zipfile
 
-from run_state import TEAM_RUNS, alert, command, lock, op_dir, pinned, read, rcon, write
+from run_state import TEAM_RUNS, alert, command, host_path, is_local, lock, op_dir, pinned, read, rcon, server_host, write
 
 ARCHIVE = TEAM_RUNS
 REMOTE = '/Users/owner/pog-mt21/data/saves'
@@ -30,9 +31,17 @@ def arm(run, minutes=15, slots=12):
     return json.loads(rcon(lua))
 
 def remote(code, *args):
-    return command(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
-                    os.environ.get('IMAC_HOST', 'imac.local'),
+    if is_local():   # (cp28d) the server on this machine: its Python here, no ssh
+        return command([os.environ.get('IMAC_PYTHON') or sys.executable, '-c', code, *map(str,args)], timeout=120)
+    return command(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', server_host(),
                     shlex.join([os.environ.get('IMAC_PYTHON','/usr/local/bin/python3'), '-c', code, *map(str,args)])], timeout=120)
+
+def server_out():
+    """The server's own log (MT_DIR/server.out) on its host."""
+    path = os.environ.get('MT_DIR','/Users/owner/pog-mt21')+'/server.out'
+    if is_local():
+        return Path(path).read_text(errors='replace')
+    return command(['ssh','-o','BatchMode=yes',server_host(),'cat '+shlex.quote(path)],timeout=60)
 
 def stat(path):
     return json.loads(remote('import os,json,sys; s=os.stat(sys.argv[1]); print(json.dumps([s.st_size,s.st_mtime_ns]))',path))
@@ -79,7 +88,7 @@ def copy_new(run, keep=12):
             digest=remote('import hashlib,sys; h=hashlib.sha256(); f=open(sys.argv[1],"rb"); '
                           '[h.update(b) for b in iter(lambda:f.read(1048576),b"")]; print(h.hexdigest())',path).strip()
             partial=dest/(name+'.partial')
-            command(['scp','-q',os.environ.get('IMAC_HOST','imac.local')+':'+path,partial],timeout=120)
+            command(['scp','-q',host_path(path),partial],timeout=120)
             if stat(path)!=stamp or sha(partial)!=digest:
                 partial.unlink(missing_ok=True)
                 raise RuntimeError('save changed during copy; retry next poll')
@@ -151,9 +160,7 @@ def main():
     if a.action=='arm': print(json.dumps(arm(a.run,a.minutes,a.slots)));return
     if a.action=='verify': print(verified(a.run,a.file)[0]);return
     if a.action=='stalls':
-        text=command(['ssh','-o','BatchMode=yes',os.environ.get('IMAC_HOST','imac.local'),
-                      'cat '+shlex.quote(os.environ.get('MT_DIR','/Users/owner/pog-mt21')+'/server.out')],timeout=60)
-        rows=stalls(text,a.run);print(json.dumps(dict(saves=rows,max_s=max((r[1] for r in rows),default=None))));return
+        rows=stalls(server_out(),a.run);print(json.dumps(dict(saves=rows,max_s=max((r[1] for r in rows),default=None))));return
     if a.action=='once': print(json.dumps(copy_new(a.run,a.keep)));return
     import threading
     stop=threading.Event()
