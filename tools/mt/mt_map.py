@@ -381,7 +381,10 @@ MT_DIR = os.environ.get("MT_DIR", "/Users/owner/pog-mt")  # the iMac server's fo
 
 
 def ssh(host, cmd, check=True):
-    r = subprocess.run(["ssh", "-o", "ConnectTimeout=10", "-o", "BatchMode=yes", host, cmd], capture_output=True, text=True)
+    # (cp28d, note-mt309-z47) a host that is this machine: the command runs here in zsh, as ssh ran it there
+    from run_state import is_local
+    argv = ["/bin/zsh", "-c", cmd] if is_local(host) else ["ssh", "-o", "ConnectTimeout=10", "-o", "BatchMode=yes", host, cmd]
+    r = subprocess.run(argv, capture_output=True, text=True)
     if check and r.returncode != 0:
         raise SystemExit(f"ssh {host}: {cmd[:120]}: {r.stderr.strip()[:400]}")
     return r.stdout

@@ -22,8 +22,10 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import mt_map  # noqa: E402
 import pog  # noqa: E402
+from run_state import host_path  # noqa: E402
 
-HOST, NAME, GAME_PORT, WORLD = "imac.local", "pog-cam1", 34475, "imac2"
+# (cp28d, note-mt309-z47) the server's host and game port from IMAC_HOST and MT_GAME_PORT
+HOST, NAME, GAME_PORT, WORLD = os.environ.get("IMAC_HOST") or "imac.local", "pog-cam1", int(os.environ.get("MT_GAME_PORT") or 34475), "imac2"
 TREE = "/Users/owner/code/personal/player-of-games/worktrees/pog-p"
 CLIENT_DIR = f"{mt_map.MT_DIR}/clients/{NAME}"
 PID_FILE = f"{CLIENT_DIR}/pid"
@@ -95,8 +97,7 @@ def sync(run, tree, every=1.0, once=False):
     print(f"[cam-sync] {time.strftime('%H:%M:%S')} start: {rundir} <- {HOST}:{remote}", flush=True)
     prev, skipped = set(), set()
     while True:
-        out = subprocess.run(["ssh", "-o", "ConnectTimeout=10", "-o", "BatchMode=yes", HOST,
-                              f"find {shlex.quote(remote)} -name '*.png' -type f 2>/dev/null"], capture_output=True, text=True).stdout
+        out = mt_map.ssh(HOST, f"find {shlex.quote(remote)} -name '*.png' -type f 2>/dev/null", check=False)
         now = {l for l in out.splitlines() if l.endswith(".png")}
         for path in sorted(now & prev):
             ws = os.path.basename(os.path.dirname(path))
@@ -108,7 +109,7 @@ def sync(run, tree, every=1.0, once=False):
                 continue
             os.makedirs(os.path.join(d, "shots"), exist_ok=True)
             dest = os.path.join(d, "shots", os.path.basename(path))
-            if subprocess.run(["scp", "-q", "-o", "BatchMode=yes", f"{HOST}:{path}", dest + ".part"]).returncode == 0:
+            if subprocess.run(["scp", "-q", "-o", "BatchMode=yes", host_path(path, HOST), dest + ".part"]).returncode == 0:
                 os.replace(dest + ".part", dest)
                 mt_map.ssh(HOST, f"rm -f {shlex.quote(path)}", check=False)
                 print(f"[cam-sync] {time.strftime('%H:%M:%S')} {ws}: {os.path.basename(path)}", flush=True)

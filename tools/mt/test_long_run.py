@@ -1207,4 +1207,170 @@ class Unreachable(unittest.TestCase):
         made.assert_called_once();self.assertEqual([c.kwargs['team'] for c in r.op.call_args_list],['blue'])
 
 
+
+FAKE_FACTORIO = r"""#!/usr/bin/env python3
+import socket, struct, sys
+args = sys.argv[1:]
+open(sys.argv[0] + '.argv', 'a').write(' '.join(args) + '\n')
+port = int(args[args.index('--rcon-bind') + 1].rsplit(':', 1)[1]); pw = args[args.index('--rcon-password') + 1]
+srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); srv.bind(('127.0.0.1', port)); srv.listen(4)
+def packet(c):
+    head = b''
+    while len(head) < 4:
+        b = c.recv(4 - len(head))
+        if not b: return None
+        head += b
+    n = struct.unpack('<i', head)[0]; body = b''
+    while len(body) < n:
+        b = c.recv(n - len(body))
+        if not b: return None
+        body += b
+    rid, kind = struct.unpack('<ii', body[:8]); return rid, kind, body[8:-2].decode()
+def reply(c, rid, text): d = text.encode(); c.sendall(struct.pack('<iii', len(d) + 10, rid, 2) + d + b'\0\0')
+while True:
+    c, _ = srv.accept()
+    while True:
+        got = packet(c)
+        if not got: break
+        rid, kind, body = got
+        if kind == 3: reply(c, rid if body == pw else -1, '')
+        elif body == '/quit': reply(c, rid, ''); sys.exit(0)
+        else: reply(c, rid, 'tick 5')
+    c.close()
+"""
+
+
+class ServerHost(unittest.TestCase):
+    """(cp28d, note-mt309-z47) The game server's host is a setting: with no IMAC_* variable every place addresses
+    imac.local as before; with the move's environment (IMAC_HOST=127.0.0.1) every place addresses this machine, and
+    imac_mt.sh runs its steps here with no ssh."""
+    UNSET = ('IMAC_HOST', 'IMAC_RCON_HOST', 'IMAC_PYTHON', 'MT_BIND')
+
+    def env(self, **kv):
+        import os
+        e = {k: v for k, v in os.environ.items() if k not in self.UNSET}; e.update(kv)
+        return patch.dict(os.environ, e, clear=True)
+
+    def places(self, d):
+        """What each place addresses: [run_state, bridge, autosave.remote, autosave.server_out, save_stalls, the mods
+        scp, imac_cam, mt_map.ssh] (argv seen, or what ran)."""
+        import importlib, os, subprocess
+        import daily_run, public_stream, udp_bridge, mt_map, imac_cam
+        seen = {}
+        seen['host_path'] = run_state.host_path('/x/saves/a.zip')
+        b = udp_bridge.Bridge(port=0); seen['bridge'] = b.target; b.server_close()
+        real_command = autosave.command
+        def cmd(argv, **k):
+            if argv[0] == 'ssh': seen.setdefault('ssh', []).append(argv); return 'ssh-out\n'
+            return real_command(argv, **k)
+        with patch.object(autosave, 'command', cmd):
+            seen['remote'] = autosave.remote('import sys; print(sys.argv[1])', 'arg').strip()
+            seen['server_out'] = autosave.server_out()
+        real_run = subprocess.run
+        def run(argv, **k):
+            if argv[0] == 'ssh':
+                seen.setdefault('ssh', []).append(argv)
+                class R: returncode = 0; stdout = ''; stderr = ''
+                return R()
+            return real_run(argv, **k)
+        with patch.object(daily_run.subprocess, 'run', run):
+            seen['stalls'] = daily_run.save_stalls('pub1')
+        scps = []
+        with patch.object(public_stream, 'checked', lambda argv, **k: scps.append(argv)), \
+             patch.object(public_stream, 'powershell', lambda *a, **k: ['true']):
+            public_stream.stage()
+        seen['mods_scp'] = [a for a in scps if a[:3] == ['scp', '-q', '-r'] and a[3].endswith('/mods')][0][3]
+        seen['imac_cam'] = (importlib.reload(imac_cam).HOST, imac_cam.GAME_PORT)
+        with patch.object(mt_map.subprocess, 'run', run):
+            mt_map.ssh(imac_cam.HOST, 'true', check=False)
+        seen['mt_map_local'] = mt_map.ssh('127.0.0.1', 'echo here').strip()
+        return seen
+
+    def test_no_imac_variable_addresses_imac_local_as_today(self):
+        with tempfile.TemporaryDirectory() as d, self.env(MT_DIR=d, MT_GAME_PORT='34475'):
+            s = self.places(d)
+        self.assertEqual(s['host_path'], 'imac.local:/x/saves/a.zip')
+        self.assertEqual(s['bridge'], ('imac.local', 34475))
+        self.assertEqual(s['remote'], 'ssh-out'); self.assertEqual(s['server_out'], 'ssh-out\n')
+        self.assertEqual(s['mods_scp'], f'imac.local:{d}/mods')
+        self.assertEqual(s['imac_cam'], ('imac.local', 34475))
+        hosts = [a[-2] for a in s['ssh']]   # ssh ... HOST COMMAND
+        self.assertEqual(set(hosts), {'imac.local'}); self.assertEqual(len(s['ssh']), 4)   # remote, server_out, stalls, mt_map
+        self.assertIn('/usr/local/bin/python3', s['ssh'][0][-1])
+        self.assertEqual(s['mt_map_local'], 'here')
+
+    def test_the_moves_environment_addresses_this_machine_without_ssh(self):
+        with tempfile.TemporaryDirectory() as d, self.env(MT_DIR=d, MT_GAME_PORT='34475', IMAC_HOST='127.0.0.1',
+                                                          IMAC_RCON_HOST='127.0.0.1'):
+            Path(d, 'server.out').write_text(' 10.000 Info AppManager.cpp:1: Saving game as /x/pub1-auto-01.zip\n'
+                                             ' 10.400 Info AppManagerStates.cpp:2: Saving finished\n')
+            s = self.places(d)
+        self.assertNotIn('ssh', s)
+        self.assertEqual(s['host_path'], '/x/saves/a.zip')
+        self.assertEqual(s['bridge'], ('127.0.0.1', 34475))
+        self.assertEqual(s['remote'], 'arg')                      # this machine's Python, IMAC_PYTHON unset
+        self.assertIn('Saving finished', s['server_out'])
+        self.assertEqual(s['stalls'], [['pub1-auto-01.zip', 0.4]])
+        self.assertEqual(s['mods_scp'], f'{d}/mods')
+        self.assertEqual(s['imac_cam'], ('127.0.0.1', 34475))
+
+    def test_imac_mt_on_this_machine_starts_reads_and_stops_a_fake_app_with_no_ssh(self):
+        import os, socket, stat, subprocess, daily_run
+        def free():
+            with socket.socket() as so: so.bind(('127.0.0.1', 0)); return so.getsockname()[1]
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d); app = d/'fake.app'; (app/'Contents/MacOS').mkdir(parents=True); (app/'Contents/data/base').mkdir(parents=True)
+            (app/'Contents/data/base/info.json').write_text('{"version": "2.1.24"}')
+            fac = app/'Contents/MacOS/factorio'; fac.write_text(FAKE_FACTORIO); fac.chmod(0o755)
+            bin_ = d/'bin'; bin_.mkdir()
+            (bin_/'ssh').write_text(f'#!/bin/sh\necho "$@" >> {d}/ssh-used\nexit 255\n')
+            (bin_/'codesign').write_text('#!/bin/sh\nexit 0\n')
+            for f in bin_.iterdir(): f.chmod(f.stat().st_mode | stat.S_IEXEC)
+            (d/'mods.tsv').write_text(''); (d/'save.zip').write_bytes(b'PK fake save')
+            rport, gport = free(), free()
+            env = {k: v for k, v in os.environ.items() if k not in self.UNSET + ('POG_CLAIM_OWNER', 'POG_MT_HUMANS', 'POG_MT_CLIENT_MOD')}
+            env.update(PATH=f'{bin_}:{env["PATH"]}', IMAC_HOST='127.0.0.1', MT_DIR=str(d/'mt'), MT_FACTORIO_APP=str(app),
+                       MT_EXPECT_VERSION='2.1.24', MT_RCON_PORT=str(rport), MT_GAME_PORT=str(gport),
+                       MT_PASSWORD_FILE=str(d/'pw'), MT_MODS_FILE=str(d/'mods.tsv'))
+            def mt(*a, **extra):
+                r = subprocess.run([str(daily_run.IMAC_MT), *a], capture_output=True, text=True, env=dict(env, **extra), timeout=120)
+                return (r.stdout + r.stderr).strip()
+            try:
+                self.assertEqual(mt('status'), 'not running')
+                out = mt('start', str(d/'save.zip')); self.assertIn('up: tick 5', out)
+                self.assertTrue((d/'mt/saves/mt.zip').read_bytes() == b'PK fake save')
+                self.assertTrue((d/'mt/mods/agent-harness_0.1.0/info.json').exists())
+                self.assertRegex(mt('status'), r'^running pid \d+: tick 5')
+                self.assertIn('stopped pid', mt('stop')); self.assertEqual(mt('status'), 'not running')
+                self.assertIn('up: tick 5', mt('start', str(d/'save.zip'), MT_BIND='127.0.0.1'))
+                self.assertIn('stopped pid', mt('stop'))
+                runs = Path(str(fac) + '.argv').read_text().splitlines()
+                self.assertEqual(len(runs), 2)
+                self.assertNotIn('--bind', runs[0]); self.assertIn("--bind 127.0.0.1", runs[1])
+                self.assertIn(f'--port {gport}', runs[1])
+                self.assertFalse((d/'ssh-used').exists())
+            finally:
+                pid = (d/'mt/server.pid').read_text().strip() if (d/'mt/server.pid').exists() else ''
+                if pid.isdigit():
+                    try: os.kill(int(pid), 15)
+                    except ProcessLookupError: pass
+
+    def test_resume_run_carries_imac_rcon_host_to_a_helper(self):
+        import os, time, full_run, resume_run
+        self.assertIn('IMAC_RCON_HOST', full_run.ENV_KEYS)
+        with tempfile.TemporaryDirectory() as d:
+            op = Path(d)
+            with self.env(IMAC_RCON_HOST='127.0.0.1'):
+                full_run.capture_env(op)
+            self.assertEqual(run_state.read(op/'full-env.json')['IMAC_RCON_HOST'], '127.0.0.1')
+            log = op/'helper.log'
+            with self.env(), patch.object(resume_run, 'op_dir', lambda run: op):
+                resume_run.start('pub1', [dict(cwd=d, log=str(log), argv=[sys.executable, '-c',
+                                 'import os; print("rcon host", os.environ.get("IMAC_RCON_HOST"))'])])
+            for _ in range(100):
+                if 'rcon host' in (log.read_text() if log.exists() else ''): break
+                time.sleep(.1)
+            self.assertIn('rcon host 127.0.0.1', log.read_text())
+
+
 if __name__=='__main__':unittest.main()

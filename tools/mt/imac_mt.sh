@@ -12,6 +12,9 @@ if [ -n "${POG_CLAIM_OWNER:-}" ] && [ "${1:-status}" != status ]; then
   PYTHONPATH="$root/tools/mt${PYTHONPATH:+:$PYTHONPATH}" python3 -c 'from run_state import claim; claim()'
 fi
 host=${IMAC_HOST:-imac.local}
+# (cp28d, note-mt309-z47) a host that is this machine: each remote step runs here directly (no ssh, ~/.ssh untouched)
+case $host in 127.0.0.1|localhost|::1) here=1 ;; *) here=0 ;; esac
+host_path() { if [ $here = 1 ]; then printf '%s' "$1"; else printf '%s:%s' "$host" "$1"; fi; }
 dir=${MT_DIR:-/Users/owner/pog-mt}
 app=${MT_FACTORIO_APP:-/Users/owner/code/factorio-mac-2.0.77/factorio.app}
 bin=$app/Contents/MacOS/factorio
@@ -23,6 +26,9 @@ mod=$root/vendor/factorio-harness/mod/agent-harness_0.1.0
 # (mt309 s1r1) ssh's own failure (255) is retried: one blip read an empty server.pid and stop/status said "not running"
 remote() {
   local rc
+  # zsh, the login shell ssh ran on the iMac: it execs `cd && nohup BIN &`, so $! is the server's own PID and the
+  # caller's $(...) returns at once (bash keeps a subshell holding stdout until the server exits)
+  if [ $here = 1 ]; then /bin/zsh -c "$*"; return; fi
   for _ in 1 2 3; do ssh -o ConnectTimeout=10 -o BatchMode=yes "$host" "$@"; rc=$?; [ $rc -ne 255 ] && return $rc; sleep 3; done
   return $rc
 }
@@ -61,11 +67,11 @@ PIN
   # (tools/mt/client_mod.sh: no harness module, a stub runtime; the real one arrives by deploy). Else the full folder.
   if [ "${POG_MT_CLIENT_MOD:-${POG_MT_HUMANS:-0}}" = 1 ]; then
     cm=$(mktemp -d); "$root/tools/mt/client_mod.sh" "$cm" >/dev/null
-    rsync -a --delete "$cm/agent-harness_0.1.0/" "$host:$dir/mods/agent-harness_0.1.0/"
+    rsync -a --delete "$cm/agent-harness_0.1.0/" "$(host_path "$dir/mods/agent-harness_0.1.0/")"
     echo "the client build of the harness mod (tools/mt/client_mod.sh)"
     rm -rf "$cm"
   else
-    rsync -a --delete --exclude tests "$mod/" "$host:$dir/mods/agent-harness_0.1.0/"
+    rsync -a --delete --exclude tests "$mod/" "$(host_path "$dir/mods/agent-harness_0.1.0/")"
   fi
   # the mod list: ours, and each of agent/mt/mods.tsv's mods enabled when its zip is in the mods folder (none is
   # downloaded: Nick puts the zips there)
@@ -94,6 +100,7 @@ print(json.dumps(names + ["pog-cam1"] + ["mt-" + t for t in ("red", "blue", "gre
 EOF
     extra="--use-server-whitelist --server-whitelist '$dir/server-whitelist.json'"
   fi
+  [ -z "${MT_BIND:-}" ] || extra="$extra --bind '$MT_BIND'"   # (cp28d) the game port's address; unset: every interface
   python3 - "$humans" "$hpw" <<'EOF' | remote "cat > '$dir/server-settings.json'"
 import json, sys
 s = {"name": "pog mt", "description": "tools/mt/imac_mt.sh", "visibility": {"public": False, "lan": False},
@@ -106,7 +113,7 @@ EOF
   case $save in
     imac:$dir/saves/mt.zip) ;;   # (mt277) the server's own save as its last /quit left it (tools/mt/start-mt.sh, POG_RESUME)
     imac:*) remote "cp '${save#imac:}' '$dir/saves/mt.zip'" ;;   # a save already on the iMac (mt_map.py seed-search)
-    *) scp -q "$save" "$host:$dir/saves/mt.zip" ;;
+    *) scp -q "$save" "$(host_path "$dir/saves/mt.zip")" ;;
   esac
   pw=$(cat "$pwfile")
   pid=$(remote "cd '$dir' && nohup '$bin' --config '$dir/config/config.ini' --start-server '$dir/saves/mt.zip' --mod-directory '$dir/mods' \

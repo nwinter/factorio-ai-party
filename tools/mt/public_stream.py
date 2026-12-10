@@ -33,7 +33,7 @@ from public_overlay import PublicOverlay, CAMERA, CAMERA_RECT
 from udp_bridge import Bridge
 from obs_audio import setup_audio, MUSIC_FILE
 from stream_recovery import Recovery, FrameProgress, require, terminate, recording_space_ok
-from run_state import TEAM_RUNS, alert, pinned
+from run_state import TEAM_RUNS, alert, host_path, pinned
 
 SCENE = 'mt-stream'
 REMOTE = 'D:/pog/mt-stream21' if os.environ.get('MT_EXPECT_VERSION') == '2.1.24' else 'D:/pog/mt-stream'
@@ -184,7 +184,7 @@ def stage():
     checked(['scp', '-q', str(HERE.parent/'win/obs-restart.ps1'), f'pogwin:{REMOTE}/obs-restart.ps1'])
     # Copy the running server's on-disk mods, not a different branch's runtime.
     with tempfile.TemporaryDirectory(prefix='mt-stream-mods-') as tmp:
-        checked(['scp', '-q', '-r', f"imac.local:{os.environ.get('MT_DIR', '/Users/owner/pog-mt')}/mods", tmp])
+        checked(['scp', '-q', '-r', host_path(os.environ.get('MT_DIR', '/Users/owner/pog-mt') + '/mods'), tmp])
         checked(['scp', '-q', '-r', tmp + '/mods/.', f'pogwin:{REMOTE}/client/mods/'])
 
 

@@ -7,6 +7,7 @@ the one its route back uses (mt309 cp28b, note-mt309-z38): so the socket is unco
 sends to the first IPv4 address and takes replies from any of them. TCP_NODELAY avoids
 coalescing game packets. This is for one spectator, never the agents' RCON path.
 """
+import os
 import select
 import socket
 import socketserver
@@ -65,7 +66,10 @@ class Bridge(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-    def __init__(self, port=34478, target=('imac.local', 34475)):
+    def __init__(self, port=34478, target=None):
+        # (cp28d, note-mt309-z47) the server's host and game port from IMAC_HOST and MT_GAME_PORT
+        target = target or (os.environ.get('IMAC_HOST') or 'imac.local', int(os.environ.get('MT_GAME_PORT') or 34475))
+        self.target = target
         class Handler(socketserver.BaseRequestHandler):
             def handle(self):
                 try:

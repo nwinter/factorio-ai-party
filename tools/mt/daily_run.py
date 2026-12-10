@@ -21,12 +21,13 @@ import argparse
 import datetime
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 import time
 from zoneinfo import ZoneInfo
 
-from run_state import ROOT, alert, lock, lock_within, op_dir, pinned, read, write
+from run_state import ROOT, alert, is_local, lock, lock_within, op_dir, pinned, read, server_host, write
 import full_run
 
 MIN_MINUTES = 30
@@ -69,9 +70,12 @@ STALL_ALERT_S = 1.0
 def save_stalls(run):
     """The run's rotating saves in the server's log since it last started: [[file, seconds], ...] (autosave.stalls)."""
     import autosave, shlex
-    text = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', os.environ.get('IMAC_HOST', 'imac.local'),
-                           'cat ' + shlex.quote(os.environ.get('MT_DIR', '/Users/owner/pog-mt21') + '/server.out')],
-                          capture_output=True, text=True, timeout=60).stdout
+    path = os.environ.get('MT_DIR', '/Users/owner/pog-mt21') + '/server.out'
+    if is_local():   # (cp28d) the server on this machine
+        text = Path(path).read_text(errors='replace') if Path(path).exists() else ''
+    else:
+        text = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', server_host(), 'cat ' + shlex.quote(path)],
+                              capture_output=True, text=True, timeout=60).stdout
     return autosave.stalls(text, run)
 
 
