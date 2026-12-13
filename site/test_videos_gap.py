@@ -89,7 +89,8 @@ def main():
                 assert int(n) in written, f"{name} links /videos/shift-{n}/ with no page"
         for n in (5, 6):
             assert f'href="/videos/shift-{n}/"' in pages["long"], f"the long page's chip for Shift {n}"
-            assert f'href="/videos/shift-{n}/"' in pages["home"] and f'href="/videos/shift-{n}/"' in pages["videos"]
+            # (988294c5b, cp29) the shift strip left the homepage for /videos/
+            assert f'href="/videos/shift-{n}/"' in pages["videos"] and f'href="/videos/shift-{n}/"' not in pages["home"]
         assert "shift06/full/master.m3u8" in pages["watch 6"], "Shift 6 plays run shift06's R2 video"
         assert "VID05xxxxx" in pages["watch 5"] and "VID03xxxxx" not in "".join(pages.values()), \
             "Shift 5 is run shift05's video; shift03's (not played) is left out"

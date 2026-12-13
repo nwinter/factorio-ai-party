@@ -53,6 +53,15 @@ def render(slug, out, markdown, esc):
     return title, summary, body
 
 
+# (cp29, note-mt309-z52) these pages were written during the long run; the team race is the current experiment
+TEAM_RACE = ('<aside class="long-strip how-note"><p><strong>The team race and the long run.</strong> These pages were '
+             'written during the long run (October to November 2026), and their numbers are from then. The team race, the '
+             'current experiment, runs on the same harness, machines and fair-play rules, with these differences: three '
+             'teams of two agents, each team on one lab\'s model, in one Factorio 2.1 world; each team plans in its own '
+             'chat and board; teams that meet can make pacts and trade at the Trading Post; one four-hour shift a day; '
+             'viewer chat goes to the operator, not to the playing agents. <a href="/about/">About the team race</a>.</p></aside>')
+
+
 def build(out, page, markdown, esc):
     """Write every /how/ page into out (after the rest of the site, so links resolve against what was built)."""
     rendered = {slug: render(slug, out, markdown, esc) for slug, _ in PAGES}
@@ -73,7 +82,7 @@ def build(out, page, markdown, esc):
                      f'<h1>{esc(title)}</h1><p class="lede">{esc(summary)}</p>'
                      f'<nav class="how-tabs" aria-label="How it was made">{tabs_here}</nav>'
                      f'<div class="study-layout"><nav class="toc" aria-label="Contents"><p>Contents</p><ol>{toc}</ol></nav>'
-                     f'<article class="prose how">{body}</article></div>')
+                     f'<article class="prose how">{TEAM_RACE}{body}</article></div>')
         p = out / path.lstrip("/") / "index.html"
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(page(title, html_body, "/how/", summary, path=path))

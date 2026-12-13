@@ -99,6 +99,24 @@ fi
 # (batch290) the public repo sync's status on the Updates page (tools/public-push.sh); a test run only with POG_PUBLIC_DIR
 pubdir=${POG_PUBLIC_DIR:-}; [ -z "$pubdir" ] && [ "${POG_TEST:-0}" != 1 ] && pubdir=$HOME/.cache/pog-public
 [ -n "$pubdir" ] && [ -f "$pubdir/status.json" ] && videos+=(--public-status "$pubdir/status.json")
+# (cp29, note-mt309-z51) the homepage leads with the team run: site/team_days.py reads the run's broadcast receipts and
+# their YouTube lifecycle into days.json beside its private config (POG_TEAM_SITE: {"run", "runs_dir"}, outside the
+# repo; a test run only when named). A failed YouTube read keeps the last days.json. The run's archive (that run only)
+# is read from the config's runs_dir as well as RUNS. Without the config the homepage is the long run's, as before.
+tcfg=${POG_TEAM_SITE:-}; [ -z "$tcfg" ] && [ "${POG_TEST:-0}" != 1 ] && tcfg=$HOME/pog-media/pog-runs/team-runs/pub/run/site.json
+if [ -n "$tcfg" ] && [ -f "$tcfg" ]; then
+  if python3 site/team_days.py refresh --config "$tcfg" > "$out.team-days" 2>&1; then
+    step "team days: $(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["run"], len(d["days"]), "days")' "$(dirname "$tcfg")/days.json")"
+  else
+    step "team days refresh failed (the last days.json stays): $(tail -1 "$out.team-days")"
+  fi
+  rm -f "$out.team-days"
+  tdir=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("runs_dir") or "")' "$tcfg" 2>/dev/null)
+  if [ -f "$(dirname "$tcfg")/days.json" ]; then
+    videos+=(--team-days "$(dirname "$tcfg")/days.json" --team-runs-dir "$runs")
+    [ -n "$tdir" ] && [ -d "$tdir" ] && videos+=(--team-run-dir "$tdir")   # that run alone, not the folder's tests
+  fi
+fi
 python3 site/build.py --out "$out" --runs-dir "$runs" ${videos[@]+"${videos[@]}"} || fail "build"
 [ "$status" = "$root/site/live/status.json" ] || cp "$status" "$out/live/status.json"  # a test's own status file
 python3 site/check.py "$out" || fail "check.py"

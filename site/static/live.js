@@ -68,6 +68,17 @@
     player.innerHTML = '<iframe src="' + url + '" title="Live stream" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>';
     embedYTChat(videoId);
   }
+  // (cp29, note-mt309-z51) between team-run shifts: the newest finished day as a replay (status.json's replay), with
+  // no autoplay and no live chat; a live embed replaces it during a shift, and it returns after the shift
+  var YT_CHAT_IDLE = '<p class="fx-muted">YouTube chat appears here once the stream is set up.</p>';
+  function embedReplay(rp) {
+    var id = rp && rp.youtube_video_id;
+    if (!player || !id || !/^[\w-]{6,20}$/.test(id) || embedded === 'replay:' + id) return;
+    embedded = 'replay:' + id;
+    player.innerHTML = '<iframe src="https://www.youtube-nocookie.com/embed/' + encodeURIComponent(id) + '?playsinline=1" title="' +
+      esc(rp.label || 'Last shift') + '" allow="encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>';
+    if (ytChat) ytChat.innerHTML = YT_CHAT_IDLE;
+  }
   var ytChat = $('[data-pane="yt"]');
   function embedYTChat(videoId) {
     if (!ytChat || !videoId) return;
@@ -899,14 +910,18 @@
     $('#run-sub').textContent = 'Viewer chat goes to the operator. Playing agents do not receive it. Team chat stays within its team.';
     $('#next-shift').hidden = true;
   }
+  // the chat's help and labels: a team run's (viewer chat goes to the operator) during its shifts and between them
+  function teamChat(on) {
+    ['#vchat-replies-label', '#vchat-game-help'].forEach(function (id) { if ($(id)) $(id).hidden = on; });
+    if ($('#team-test-chat-help')) $('#team-test-chat-help').hidden = !on;
+    if ($('#vchat-viewers-label')) $('#vchat-viewers-label').textContent = on ? 'Viewers only: stays on this site' : 'Viewers only: not sent to the agents';
+  }
   function showTestMode(on) {
     var changed = testMode !== on;
     testMode = on;
     if ($('#team-tests')) $('#team-tests').hidden = !on;
     ['#dash', '#strip', '#alerts'].forEach(function (id) { if ($(id)) $(id).hidden = on; });
-    ['#vchat-replies-label', '#vchat-game-help'].forEach(function (id) { if ($(id)) $(id).hidden = on; });
-    if ($('#team-test-chat-help')) $('#team-test-chat-help').hidden = !on;
-    if ($('#vchat-viewers-label')) $('#vchat-viewers-label').textContent = on ? 'Viewers only: stays on this site' : 'Viewers only: not sent to the agents';
+    teamChat(on || testState || !!(offlineStatus && offlineStatus.team_run));
     if (changed) { mergeReplies(); renderChat(); }
   }
   function renderState(s, age) {
@@ -1673,10 +1688,31 @@
     text += sh.next == null ? '; no next shift scheduled.' : '; next planned start ' + clock(sh.next) + '.';
     return text;
   }
+  // (cp29) a team run between shifts goes on: "Run is over" only once it has a result, else when the next shift starts
+  function teamRunOver() {
+    return !!((lastState && lastState.team_run && lastState.team_run.result) ||
+      (offlineStatus && offlineStatus.team_run && offlineStatus.team_run.over));
+  }
+  function nextShiftText(short) {
+    var n = offlineStatus && offlineStatus.next, t = n && n.when ? new Date(n.when) : null;
+    if (!t || isNaN(t)) return '';
+    return short ? t.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })
+      : t.toLocaleString([], { weekday: 'long', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  }
+  function betweenBadge() {
+    if (teamRunOver()) return 'Run is over';
+    var t = nextShiftText(true);
+    return t ? 'Next shift ' + t : 'Between shifts';
+  }
   function renderShift(sh, live) {
     var p = $('#next-shift');
     if (!p || testMode) return;
-    if (testState) { p.hidden = true; setBadge('offline', 'Run is over'); return; }
+    if (testState || (offlineStatus && offlineStatus.team_run)) {
+      p.hidden = true; setBadge('offline', betweenBadge()); teamChat(true);
+      $('#run-title').textContent = teamRunOver() ? 'Run is over' : 'Between shifts';
+      $('#run-sub').textContent = !teamRunOver() && nextShiftText() ? 'The race goes on. Next shift: ' + nextShiftText() + '.' : '';
+      return;
+    }
     sh = currentShift(sh);
     var t = shiftText(sh, live);
     p.textContent = t;
@@ -1687,7 +1723,7 @@
   }
 
   // ------------------------------------------------------------------ state polling and offline status
-  var badge = $('#live-badge'), lastNow = null;
+  var badge = $('#live-badge'), lastNow = null, liveNow = false;
   var TONES = { live: 'red', sample: 'orange', offline: 'grey' };
   function setBadge(state, text) { badge.className = 'fx-chip fx-chip--' + TONES[state]; badge.textContent = text; }
 
@@ -1717,6 +1753,7 @@
 
   function renderOffline(st) {
     var h = '';
+    if (st && st.replay && st.replay.label && !testMode && !liveNow) h += '<p><strong>' + esc(st.replay.label) + '</strong></p>';
     if (st && st.message) h += '<p>' + esc(st.message) + '</p>';
     if (st && st.next && st.next.title) h += '<p><strong>Next (planned):</strong> ' + esc(st.next.title) + (st.next.when ? ' · ' + esc(new Date(st.next.when).toLocaleString()) : '') + '</p>';
     if (st && st.last_run && /^\/[\w\/-]*$/.test(st.last_run.url || '')) h += '<p>Latest run: <a href="' + st.last_run.url + '">' + esc(st.last_run.title) + '</a></p>';
@@ -1727,7 +1764,8 @@
   function loadStatus() {
     getJSON(cfg.status).then(function (st) {
       offlineStatus = st;
-      if (st.stream && !testMode) embedPlayer(st.stream.youtube_video_id, st.stream.youtube_channel_id);
+      if (st.replay && !testMode && !liveNow) embedReplay(st.replay);
+      else if (st.stream && !testMode && !st.replay) embedPlayer(st.stream.youtube_video_id, st.stream.youtube_channel_id);
       renderOffline(st);
       renderShift(lastState && lastState.shift, serviceLive);
     }).catch(function () { renderOffline(null); });
@@ -1756,11 +1794,12 @@
         embedded = null;
         player.innerHTML = '<div class="player-placeholder"><p>Not live right now.</p></div>';
         if (ytChat) ytChat.innerHTML = '<p class="fx-muted">YouTube chat appears here once the stream is set up.</p>';
-        $('#run-title').textContent = 'Run is over'; $('#run-sub').textContent = '';
+        $('#run-title').textContent = teamRunOver() ? 'Run is over' : 'Between shifts';
+        $('#run-sub').textContent = !teamRunOver() && nextShiftText() ? 'The race goes on. Next shift: ' + nextShiftText() + '.' : '';
         loadStatus();
       }
       if (targetCountdown) targetCountdown.update(live ? s.run_target : null, age);
-      serviceLive = !!live;
+      serviceLive = !!live; liveNow = !!live;
       if (demo) setBadge('sample', 'Sample'); else if (live) setBadge('live', isTest ? 'Team run live' : 'Live'); else setBadge('offline', 'Offline');
       setWatching(watchingText(s, demo ? null : d.site_watching, live || demo));
       app.classList.toggle('has-state', !!s && (!isTest || live));
@@ -1771,7 +1810,7 @@
       renderShift(isTest ? null : s && s.shift, live);
       placeSummary(live || demo);
     }).catch(function () {
-      serviceLive = false;
+      serviceLive = false; liveNow = false;
       if (testMode) {
         showTestMode(false); embedded = null;
         player.innerHTML = '<div class="player-placeholder"><p>Live data is unavailable right now.</p></div>';

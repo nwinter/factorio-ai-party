@@ -42,7 +42,8 @@ class TestContract(unittest.TestCase):
             js.write_text(driver);state.write_text(json.dumps(s))
             out=json.loads(subprocess.check_output(['node',str(js),str(Path(__file__).parent/'static/live.js'),str(state)],text=True))
         self.assertEqual(out['testMode'],[False,True,True])
-        self.assertEqual(out['normalMode'],[True,False,False])
+        # (cp29, note-mt309-z51) a team-run state keeps the team chat's help between its shifts
+        self.assertEqual(out['normalMode'],[False,True,True])
         self.assertEqual(out['testReplies'],['operator'])
         self.assertEqual(out['normalReplies'],['gemini','operator'])
 

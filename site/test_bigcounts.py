@@ -88,7 +88,8 @@ def main():
         spm = int(spm) if spm.is_integer() else spm  # a whole rate shows no ".0"
         assert f"{spm:,}".replace(",", ",<wbr>") in sv, (spm, sv)
         assert "1,<wbr>234,<wbr>567,<wbr>890,<wbr>123" in values(long_page, "bar-val"), values(long_page, "bar-val")
-        assert full in values(home, "stat-value"), values(home, "stat-value")
+        # (988294c5b, cp29) the run summary left the homepage: the long run page carries the total
+        assert full in values(long_page, "stat-value"), values(long_page, "stat-value")
         # the icon beside the label, not inside the number
         m = re.search(r'<div class="stat stat-icon"><div class="stat-value">([^<]*(?:<wbr>[^<]*)*)</div><div class="stat-label"><img', long_page)
         assert m, "icon beside the label"
