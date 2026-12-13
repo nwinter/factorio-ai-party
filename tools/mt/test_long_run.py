@@ -694,6 +694,42 @@ class FullRunCodexClaude(unittest.TestCase):
                 st=run_state.read(op/'full-run.json');self.assertEqual(st['phase'],'running')
                 self.assertTrue(all('hold_reason' not in a for a in st['agents'].values()))
 
+    def test_daily_end_waits_for_the_watch_lock(self):
+        """(cp30a, note-mt309-z56) at 14:00 the watch holds agents.lock while it stops the same seats: the end waits for
+        the gap (Dec 13: [Errno 35] and the end a poll later); past STEP_LOCK_S, a clear error and nothing changed."""
+        import daily_run, fcntl, threading, time
+        from zoneinfo import ZoneInfo
+        tz=ZoneInfo('America/Los_Angeles');at=lambda h,m=0:__import__('datetime').datetime(2026,12,7,h,m,tzinfo=tz).timestamp()
+        calls=[]
+        with tempfile.TemporaryDirectory() as d:
+            op=Path(d)
+            agents={'g1':{'name':'g1','shift':2,'folder':d},'g2':{'name':'g2','shift':2,'folder':d}}
+            ready=threading.Event()
+            def busy(seconds):
+                with open(op/'agents.lock','a+') as h:
+                    fcntl.flock(h,fcntl.LOCK_EX);ready.set();time.sleep(seconds)
+            with patch.object(daily_run,'op_dir',lambda r:op),patch.object(daily_run,'pinned',lambda:None),\
+                 patch.object(daily_run,'rooms_for',lambda s,n:({}, {'g1':1,'g2':1})),\
+                 patch.object(full_run,'indexes',lambda *x:None),patch.object(full_run,'pause_world',lambda p=True:calls.append(('pause',p))),\
+                 patch.object(full_run,'stop_client',lambda a:calls.append(('stop',a['name']))),\
+                 patch.object(daily_run,'alert',lambda *x:None),patch.object(daily_run,'server_watch',lambda *x:None),\
+                 patch.object(daily_run,'stall_check',lambda *x:None):
+                run_state.write(op/'full-run.json',{'phase':'running','max_shifts':2,'agents':agents})
+                run_state.write(op/'daily.json',{'days':{'2026-12-07':{'start':at(10)}}})
+                t=threading.Thread(target=busy,args=(1.5,));t.start();ready.wait(5);t0=time.monotonic()
+                self.assertEqual(daily_run.step('r','10:00-14:00',tz,True,now=at(14,0)+8),('end',))
+                t.join();self.assertGreater(time.monotonic()-t0,1.0)
+                self.assertEqual(calls,[('stop','g1'),('stop','g2'),('pause',True)])
+                self.assertEqual(run_state.read(op/'full-run.json')['phase'],'shifts-complete')
+                # past the bound: nothing changed, the next step retries
+                calls.clear();run_state.write(op/'full-run.json',{'phase':'running','max_shifts':2,'agents':agents})
+                ready.clear();t=threading.Thread(target=busy,args=(1.5,));t.start();ready.wait(5)
+                with patch.object(daily_run,'STEP_LOCK_S',0.3):
+                    with self.assertRaises(RuntimeError) as e:daily_run.step('r','10:00-14:00',tz,True,now=at(14,0)+8)
+                t.join()
+                self.assertIn('agents.lock stayed busy for 0.3 s',str(e.exception));self.assertEqual(calls,[])
+                self.assertEqual(run_state.read(op/'full-run.json')['phase'],'running')
+
     def test_server_watchdog_restarts_from_the_newest_save(self):
         import daily_run
         runs,alerts,pauses=[],[],[]
