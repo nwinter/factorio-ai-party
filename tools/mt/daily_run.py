@@ -320,6 +320,8 @@ def cli_versions():
     for k, cmd in CLIS.items():
         if k == 'agy' and os.environ.get('POG_AGY_BIN'):
             cmd = [os.environ['POG_AGY_BIN'], '--version']
+        if k == 'codex' and os.environ.get('POG_CODEX_BIN'):   # (cp29a) the run's own Codex copy when named
+            cmd = [os.environ['POG_CODEX_BIN'], '--version']
         try: out[k] = subprocess.run(cmd, capture_output=True, text=True, timeout=30).stdout.strip().splitlines()[0]
         except Exception as e: out[k] = f'unreadable: {e}'[:80]
     return out

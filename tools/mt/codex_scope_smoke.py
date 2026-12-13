@@ -111,7 +111,7 @@ def main(argv=None):
                 live_policy = ws/'.scope-live.sb'
                 live_policy.write_text(scope.profile(tree.resolve(), HOME, 'http://127.0.0.1:18199', native.resolve(), home))
                 try:     # a hung call (timeout) must not leave the learn gate running
-                    rc, out = run_scoped(live_policy, penv, f"/opt/homebrew/bin/codex exec -C {q(ws)} -s danger-full-access --skip-git-repo-check 'Reply with the single word OK.'", timeout=300, cwd=ws)
+                    rc, out = run_scoped(live_policy, penv, f"{q(os.environ.get('POG_CODEX_BIN') or '/opt/homebrew/bin/codex')} exec -C {q(ws)} -s danger-full-access --skip-git-repo-check 'Reply with the single word OK.'", timeout=300, cwd=ws)
                 except subprocess.TimeoutExpired as e:
                     rc, out = 124, f'timed out after 300 s: {(e.stdout or b"")[-200:]!r}'
                 finally:
