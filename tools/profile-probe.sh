@@ -88,7 +88,7 @@ EOF
     croot=$(route_root "$route" codex)
     task="Reply with the word ready."; sandbox=read-only
     [ "$full" = 1 ] && { task=$full_task; sandbox=workspace-write; }
-    CODEX_HOME=$croot /opt/homebrew/bin/codex exec --json --skip-git-repo-check -C "$dir" -m "$model" \
+    CODEX_HOME=$croot "${POG_CODEX_BIN:-/opt/homebrew/bin/codex}" exec --json --skip-git-repo-check -C "$dir" -m "$model" \
       -c 'model_reasoning_effort="low"' --sandbox $sandbox "$@" "$task" > probe.jsonl 2> probe.err || true
     [ "$full" = 1 ] && say "model says: $(python3 -c 'import json,sys; print(" | ".join(r["item"].get("text","") for r in map(json.loads, open(sys.argv[1])) if r.get("type")=="item.completed" and r.get("item",{}).get("type")=="agent_message"))' probe.jsonl 2>/dev/null)"
     python3 - probe.jsonl "$croot" <<'EOF' | tee -a profile.txt

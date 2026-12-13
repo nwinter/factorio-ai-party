@@ -287,6 +287,11 @@ class CodexHome(unittest.TestCase):
             # (note-mt309-z22) the run's pinned agy copy is readable (so it can run) in a team-home scope only
             self.assertIn(str((home/'.pog-agy'/'bin').resolve()), prof)
             self.assertNotIn('.pog-agy/bin', m.profile(home/'tree', home, None, None, None, True))
+            # (cp29a, note-mt309-z52) the run's own Codex copy is readable (so it can run) in a Codex scope only
+            cx = m.profile(home/'tree', home, None, None, home/'.pog-codex'/'home', False)
+            self.assertIn(str((home/'.pog-codex'/'bin').resolve()), cx)
+            self.assertNotIn('.pog-codex/bin', prof)
+            self.assertNotIn('.pog-codex/bin', m.profile(home/'tree', home, None, None, None, True))
             plain = m.profile(home/'tree', home, None, None, None, True)
             self.assertNotIn(gem, plain); self.assertNotIn('com.apple.SecurityServer', plain)
             self.assertNotIn('/usr/bin/security', plain)

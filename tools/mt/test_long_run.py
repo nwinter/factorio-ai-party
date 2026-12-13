@@ -874,6 +874,28 @@ class FullRunCodexClaude(unittest.TestCase):
             v[0]={'claude':'1.1','codex':'2'};self.assertEqual(daily_run.version_check(None,daily)[1],{'claude':['1','1.1']})
             self.assertEqual(alerts,['claude: 1 -> 1.1']);self.assertEqual(daily['pins']['claude'],'1')
 
+    def test_codex_binary_is_a_setting(self):
+        # (cp29a, note-mt309-z52) POG_CODEX_BIN names the run's Codex copy: the seat's launch line, the version pin, the
+        # smoke test and the hook trust use it; resume_run carries it; unset keeps /opt/homebrew/bin/codex
+        import os,daily_run,full_run
+        self.assertIn('POG_CODEX_BIN',full_run.ENV_KEYS)
+        ran=[]
+        class R: stdout='codex-cli 0.177.4\n'
+        with patch.object(daily_run.subprocess,'run',lambda cmd,**k:(ran.append(cmd),R())[1]):
+            with patch.dict(os.environ,{'POG_CODEX_BIN':'/x/.pog-codex/bin/codex'}):
+                self.assertEqual(daily_run.cli_versions()['codex'],'codex-cli 0.177.4')
+            with patch.dict(os.environ,{}):
+                os.environ.pop('POG_CODEX_BIN',None);daily_run.cli_versions()
+        codex_runs=[c for c in ran if c[-1]=='--version' and 'codex' in c[0]]
+        self.assertEqual([c[0] for c in codex_runs],['/x/.pog-codex/bin/codex','codex'])
+        tools=Path(__file__).resolve().parents[1]
+        launch=(tools/'launch-agent.sh').read_text()
+        self.assertIn('codex_bin=${POG_CODEX_BIN:-/opt/homebrew/bin/codex}',launch)
+        self.assertIn(""""exec '$codex_bin' -C '$dir'""",launch)
+        self.assertNotIn('exec /opt/homebrew/bin/codex',launch)
+        for f in ('mt/harness_smoke.py','mt/codex_scope_smoke.py','codex_hooks.py','profile-probe.sh','sleepcap/probe.sh'):
+            self.assertIn('POG_CODEX_BIN',(tools/f).read_text(),f)
+
     def test_save_stalls_from_the_server_log(self):
         log=("   4.496 Info MainLoop.cpp:447: Saving map as /x/saves/mt.zip\n   4.525 Info MainLoop.cpp:458: Saving progress: 0.02%\n"
              "   4.553 Info MainLoop.cpp:458: Saving progress: 100.000000%\n 300.100 Info MainLoop.cpp:447: Saving map as /x/data/saves/pubt1-auto-01.zip\n"

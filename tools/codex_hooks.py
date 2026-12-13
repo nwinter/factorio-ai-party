@@ -27,7 +27,7 @@ import threading
 import tomllib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CODEX = "/opt/homebrew/bin/codex"
+CODEX = os.environ.get("POG_CODEX_BIN") or "/opt/homebrew/bin/codex"   # (cp29a) the run's Codex copy when named
 AI_SESSION = os.path.expanduser("~/.local/bin/ai-session")
 CONTEXT = os.path.join(ROOT, "tools", "context.py")
 # Codex's hook events and their trust-key names

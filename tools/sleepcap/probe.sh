@@ -35,7 +35,7 @@ case $kind in
     route=${route:-codex-b}
     python3 "$root/tools/context.py" setup codex "$model" "$dir" >/dev/null
     python3 "$root/tools/sleepcap/setup.py" codex "$dir"
-    CODEX_HOME=$(route_root "$route" codex) /opt/homebrew/bin/codex exec --skip-git-repo-check -C "$dir" -m "$model" \
+    CODEX_HOME=$(route_root "$route" codex) "${POG_CODEX_BIN:-/opt/homebrew/bin/codex}" exec --skip-git-repo-check -C "$dir" -m "$model" \
       -c 'model_reasoning_effort="low"' --sandbox workspace-write "$task" > probe.out 2>&1
     ;;
   grok)

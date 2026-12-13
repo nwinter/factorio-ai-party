@@ -107,7 +107,8 @@ def scoped(tree, row, folder):
         elif kind == 'codex':
             # (note-mt309-m) as tools/launch-agent.sh's isolated Codex player: the POG Codex home (agent-scope keys it on
             # ".codex" in the script name; ~/.codex stays denied), Codex's own sandbox off, the run's gate as proxy
-            lines.append(f"exec /opt/homebrew/bin/codex exec -C '{folder}' -m {m} -c 'model_reasoning_effort=\"{e}\"' "
+            codex_bin = os.environ.get('POG_CODEX_BIN') or '/opt/homebrew/bin/codex'   # (cp29a) as launch-agent.sh
+            lines.append(f"exec '{codex_bin}' exec -C '{folder}' -m {m} -c 'model_reasoning_effort=\"{e}\"' "
                          f"-s danger-full-access --skip-git-repo-check '{PROMPT}' < /dev/null")   # exec waits for a piped stdin to close
         script = folder/f'.{kind}-smoke.sh'          # agent-scope keys Muse's native setup on ".muse" in the name
         script.write_text('\n'.join(lines)+'\n'); script.chmod(0o755)

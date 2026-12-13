@@ -42,6 +42,8 @@ def profile(root,home,proxy=None,native=None,codex=None,keychain=True,team_agy=N
               home/'Dropbox (Personal)/misc/env/agents']+([codex] if codex else [])+([team_agy] if team_agy else [])
     # (note-mt309-z22) a team-home seat runs the run's own pinned agy copy (~/.pog-agy/bin, POG_AGY_BIN)
     if team_agy:installs.append(home/'.pog-agy'/'bin')
+    # (cp29a, note-mt309-z52) a Codex seat may run the run's own Codex copy (~/.pog-codex/bin, POG_CODEX_BIN)
+    if codex:installs.append(home/'.pog-codex'/'bin')
     allowed=' '.join(f'(subpath {quote(str(p.resolve()))})' for p in installs)
     clauses.append(f'(deny file-read-data file-write* (require-all (subpath {quote(str(home))}) (require-not (require-any {allowed}))))')
     for path in protected:

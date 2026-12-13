@@ -362,8 +362,12 @@ case $kind in
       # (s1cx) its JSON reply to stderr: the caller reads the pane and tab from this script's stdout
       python3 "$root/tools/codex_pog_home.py" trust "$codex_home" "$dir" >&2
       pane=$(new_pane)
+      # (cp29a, note-mt309-z52) POG_CODEX_BIN: the run's own Codex binary (a POG-only copy under ~/.pog-codex/bin, which
+      # agent-scope lets a Codex seat read); default the owner's brew install
+      codex_bin=${POG_CODEX_BIN:-/opt/homebrew/bin/codex}
+      [ -x "$codex_bin" ] || { echo "POG_CODEX_BIN $codex_bin is not an executable" >&2; exit 1; }
       printf '%s\n' '#!/usr/bin/env bash' "cd '$dir'" "${proxy_env:+export $proxy_env}" \
-        "exec /opt/homebrew/bin/codex -C '$dir' -m '$model' -c 'model_reasoning_effort=\"$effort\"' -s danger-full-access -c 'approval_policy=\"never\"' -- \"\$(cat '$prompt')\"" \
+        "exec '$codex_bin' -C '$dir' -m '$model' -c 'model_reasoning_effort=\"$effort\"' -s danger-full-access -c 'approval_policy=\"never\"' -- \"\$(cat '$prompt')\"" \
         > "$dir/.codex-run.sh"
       chmod +x "$dir/.codex-run.sh"
       run_prepared "$pane" "$dir/.codex-run.sh"
