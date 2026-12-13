@@ -126,6 +126,10 @@ section { margin-bottom: 1rem; }
 .nav-more.is-current > summary { color: var(--fx-heading); background: var(--fx-deep); box-shadow: var(--fx-slot-shadow); }
 .nav-more-list { position: absolute; right: 0; top: calc(100% + 8px); z-index: 20; min-width: 210px; display: flex; flex-direction: column; gap: 2px; padding: 6px; background: #2b2a2b; border: 1px solid #000; border-radius: var(--fx-r-2); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .1), 0 8px 20px rgba(0, 0, 0, .5); }
 .site-header .nav-more-list a { padding: 8px 12px; }
+/* (cp29) the long run's group: its heading shows only in the phone menu; the strip on each of its pages */
+.nav-group-head { display: none; }
+.site-header.nav-open .nav-group-head { display: block; width: 100%; padding: 6px 10px 0; color: var(--fx-muted, #a9a39a); font-size: .85rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+.long-strip { margin: 12px 0 0; padding: 8px 12px; border-left: 4px solid var(--fx-orange, #e39827); background: rgba(227, 152, 39, .12); color: inherit; font-size: .95rem; }
 .nav-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--fx-orange); margin-left: 6px; box-shadow: 0 0 0 2px rgba(255, 159, 28, .3); }
 .nav-dot:not([hidden]) { display: inline-block; }
 .nav-chip { margin-left: 6px; font-size: .75rem; font-weight: 700; color: #141414; background: var(--fx-orange); border-radius: 3px; padding: 0 5px; }
@@ -567,6 +571,7 @@ details summary { cursor: pointer; font-weight: 600; font-size: .92rem; }
 .vchat .c-new-tag { font-size: 0.72em; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--fx-orange, #e39827); }
 .vchat-filter { display: flex; align-items: center; gap: 6px; padding: 2px 8px; }
 .vchat-filter label { display: inline-flex; align-items: center; gap: 6px; }
+.vchat-filter label[hidden] { display: none; }  /* (cp29) the long run's replies switch, hidden for a team run */
 .vchat-form { display: grid; grid-template-columns: 6.5em 1fr auto; gap: 6px; margin-top: 8px; }
 .vchat-form[hidden] { display: none; }
 .vchat-form .vchat-viewers { grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; }

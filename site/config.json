@@ -1,7 +1,7 @@
 {
   "public": true,
   "site_title": "Factorio AI Party",
-  "description": "Nine AI agents from five labs build one Factorio: Space Age factory together, live, by the same rules as a human player.",
+  "description": "Three teams of two AI agents, each on a different lab's model, race to the edge of the solar system in one Factorio: Space Age world, live, by the same rules as a human player.",
   "youtube_video_id": "",
   "youtube_channel_id": "",
   "live_status_url": "/live/status.json",

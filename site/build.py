@@ -578,15 +578,18 @@ def nav_items():
     if archive():
         return [("/", "Live"), ("/experiments/", "Experiments"), ("/runs/", "Runs"), ("/studies/", "Studies")] + updates_nav() + \
             [("/teams/", "Team runs"), ("/about/", "About")]
-    return [("/", "Live"), ("/polls/", "Polls"), ("/ideas/", "Ideas"), ("/teams/", "Team runs")] + ([("/runs/long/", "The run")] + ([("/videos/", "Videos")] if VIDEOS or R2 else []) + [("/agents/", "Agents"), ("/timeline/", "Timeline"), ("/chronicle/", "Chronicle"),
+    # (cp29, note-mt309-z52/z53) the team race is the current experiment; the long run's pages are one group
+    return [("/", "Live"), ("/teams/", "Team race")] + ([("/runs/long/", "Overview")] + ([("/videos/", "Videos")] if VIDEOS or R2 else []) + [("/agents/", "Agents"), ("/timeline/", "Timeline"), ("/chronicle/", "Chronicle"),
                                ("/chat/", "Chat")] + ([("/blueprints/", "Blueprints")] if BLUEPRINTS else []) + [("/search/", "Search")]
-                              if LONG else []) + updates_nav() + [("/how/", "How it was made"), ("/about/", "About"),
-                                                  (GITHUB_URL, "GitHub")]
+                              if LONG else []) + [("/about/", "About"), ("/polls/", "Polls"), ("/ideas/", "Ideas")] + updates_nav() + \
+        [("/how/", "How it was made"), (GITHUB_URL, "GitHub")]
 
 
 # Under "More" in the nav (batch270, Nick d27 10:10: Polls was the second item and used once; highlighted on the
 # homepage and in the nav when a poll is open instead): the pages a returning viewer looks for less often.
 NAV_MORE = ("/polls/", "/ideas/", "/updates/", "/how/", GITHUB_URL)
+# (cp29, note-mt309-z52) the long run's pages: one disclosure, "The long run", between Team race and About
+NAV_LONG = ("/runs/long/", "/videos/", "/agents/", "/timeline/", "/chronicle/", "/chat/", "/blueprints/", "/search/")
 
 
 def nav_html(active):
@@ -597,13 +600,41 @@ def nav_html(active):
         rel = " rel=noopener" if href.startswith("http") else ""
         return f'<a href="{href}"{cur}{rel}>{label}</a>'
     items = nav_items()
-    main = "".join(link(h, l) for h, l in items if h not in NAV_MORE)
+    longs = "".join(link(h, l) for h, l in items if h in NAV_LONG)
+    group = (f'<details class="nav-more nav-long{" is-current" if active in NAV_LONG else ""}"><summary>The long run</summary>'
+             f'<div class="nav-more-list"><span class="nav-group-head">The long run (finished)</span>{longs}</div></details>'
+             if longs else "")
+    main = ""
+    for h, l in items:
+        if h in NAV_MORE or h in NAV_LONG:
+            continue
+        if h == "/about/":
+            main, group = main + group, ""
+        main += link(h, l)
+    main += group
     more = "".join(link(h, l) for h, l in items if h in NAV_MORE)
     if not more:
         return main
     cur = " is-current" if active in NAV_MORE else ""
     return (main + f'<details class="nav-more{cur}"><summary>More<span class="nav-dot" hidden></span></summary>'
             f'<div class="nav-more-list">{more}</div></details>')
+
+
+def long_strip():
+    """(cp29, note-mt309-z52/z53) Under the header on every long-run page: a finished experiment, and the way to the
+    current one. Its numbers from the played shifts."""
+    if not LONG:
+        return ""
+    done = [x for x in LONG["shifts"] if not x.get("empty")]
+    days = [longrun.parse_t(x.get("started")) for x in done]
+    days = [d for d in days if d]
+    when = ""
+    if days:
+        a, b = min(days), max(days)
+        when = f", {a:%b %Y}" if (a.year, a.month) == (b.year, b.month) else \
+            f", {a:%b} to {b:%b %Y}" if a.year == b.year else f", {a:%b %Y} to {b:%b %Y}"
+    return (f'<p class="long-strip">The long run · a finished experiment: nine agents from five labs, one factory, '
+            f'{fmt_full(len(done))} shifts{when}. <a href="/">The current experiment is the team race →</a></p>\n')
 
 
 def updates_nav():
@@ -666,7 +697,7 @@ def page(title, body, active="/", description="", extra_head="", path=None, og=N
   </div>
 </header>
 <main id="main" class="wrap">
-{body}
+{long_strip() if active in NAV_LONG else ""}{body}
 </main>
 <footer class="site-footer">
   <div class="wrap">
@@ -894,6 +925,10 @@ VIDEOS = {}
 # Shifts that play on R2 (site/videos_page.py refresh writes site/content/r2.json after checking each one answers)
 R2 = {}
 VIDEO_STRIP = ""  # the homepage's way into /videos/ (site/videos_page.py home_strip)
+# (cp29, note-mt309-z51) the team run the homepage leads with: site/team_days.py's days.json (--team-days) and the run's
+# archived snapshot (team_runs.archives); TEAM_RUN = {"id", "state", "days"} or None
+TEAM_DAYS = None
+TEAM_RUN = None
 YT_ID = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
 
 
@@ -1704,10 +1739,34 @@ def build_experiments(runs, all_worlds):
     return page("Experiments", "\n".join(body), "/experiments/", "The experiments log: baseline, turn mode, co-op and the nine-agent shakedown.")
 
 
+def team_day_strip(tr):
+    """(cp29) The team run's day videos, newest first: the days whose public broadcast ran (site/team_days.py)."""
+    import team_days
+    done = team_days.finished(tr["days"]) if tr else []
+    if not done:
+        return ""
+    def length(d):
+        a, b = team_days.stamp(d.get("start")), team_days.stamp(d.get("end"))
+        return f'<span class="v-len">{esc(hm((b - a) / 3600))}</span>' if a and b and b > a else ""
+    cards = "".join(
+        f'<li><a class="v-thumb" href="https://www.youtube.com/watch?v={esc(d["video"])}" rel="noopener" '
+        f'aria-label="Play Day {d["day"]}"><img src="https://i.ytimg.com/vi/{esc(d["video"])}/mqdefault.jpg" alt="" '
+        f'loading="lazy" width="320" height="180"><span class="v-play" aria-hidden="true"></span>{length(d)}</a>'
+        f'<a class="hv-title" href="https://www.youtube.com/watch?v={esc(d["video"])}" rel="noopener"><b>Day {d["day"]}</b> '
+        f'{esc(team_days.day_date(d))}</a></li>' for d in done)
+    return (f'<section class="home-videos" aria-labelledby="hv-h"><div class="hv-head"><h2 id="hv-h">Watch the days</h2>'
+            f'</div><ol class="hv-list">{cards}</ol></section>\n')
+
+
 def build_home(runs, all_worlds):
     """The homepage is the live show (Nick: "just drop people right into it"), then a compact way into the rest. Since
-    the team race (Nick d68) the long run's summary and video strip are on its own pages, not here."""
-    cards = [("/teams/", "Team runs", "The team race: standings, contacts, pacts and trades, and the earlier team tests.")]
+    the team race (Nick d68) the long run's summary and video strip are on its own pages, not here. (cp29,
+    note-mt309-z51) With the team run's days (--team-days): its day videos under the player, then the race (the /teams/
+    component: the live API during a shift, else the run's archived snapshot)."""
+    ident = TEAM_RUN and TEAM_RUN["id"]
+    cards = [(f"/teams/{ident}/", "The team race so far", "Standings, milestones, contacts, pacts and trades across every "
+              "day of the race.") if ident else
+             ("/teams/", "Team runs", "The team race: standings, contacts, pacts and trades, and the earlier team tests.")]
     if LONG:
         done = [x for x in LONG["shifts"] if not x.get("empty")]
         cards.append(("/runs/long/", "The long run", f"The earlier experiment: nine agents from five labs shared one factory "
@@ -1721,16 +1780,21 @@ def build_home(runs, all_worlds):
                   ("/studies/", "Studies", "Write-ups of the runs: what went wrong, what changed.")]
     links = "".join(f'<a class="home-card" href="{href}"><h3>{esc(t)}</h3><p class="muted">{esc(d)}</p></a>'
                     for href, t, d in cards)
-    body = live_app(CONFIG.get("site_title", "Player of Games"), "/?demo=1") + f"""
+    import team_runs
+    race = team_runs.home_section(CONFIG.get("live_api_url", ""), esc, ident) if ident else ""
+    body = live_app(CONFIG.get("site_title", "Player of Games"), "/?demo=1", team_day_strip(TEAM_RUN)) + race + f"""
 <section class="home-more" aria-labelledby="more-h">
   <h2 id="more-h">The project</h2>
   <p class="lede">Three teams of two AI agents, each team on a different lab's model, race to the edge of the solar
   system in one Factorio: Space Age world, by the same rules as you: no spawned items, no teleporting, walking and
-  building at a player's speed, talking in game chat. Shifts run from 10:00 to 14:00 Pacific.</p>
+  building at a player's speed, talking in game chat. Each team plans in its own chat; teams meet, make pacts and
+  trade. Shifts run from 10:00 to 14:00 Pacific.</p>
   <div class="home-cards">{links}</div>
 </section>
 """
-    return page(CONFIG.get("site_title", "Factorio AI Party"), body, "/", CONFIG.get("description", ""), extra_head=LIVE_HEAD, path="/")
+    head = LIVE_HEAD + ('\n<link rel="stylesheet" href="/static/team-runs.css">\n<script src="/static/team-runs.js" defer></script>'
+                        if race else "")
+    return page(CONFIG.get("site_title", "Factorio AI Party"), body, "/", CONFIG.get("description", ""), extra_head=head, path="/")
 
 
 RULES_ALLOWED = ["Walking at character speed", "Mining and crafting at real speed, with a real inventory",
@@ -1741,44 +1805,76 @@ RULES_BANNED = ["Creating items or buildings from nothing", "Teleporting", "Seei
                 "Modifying the harness or the mod"]
 
 
+def team_race_facts():
+    """(cp29, note-mt309-z52) The team race in labelled facts, from the run's public snapshot where it has the facts."""
+    st = (TEAM_RUN or {}).get("state") or {}
+    label = lambda t: str(t).replace("-", " ").capitalize()
+    teams = []
+    for t in st.get("teams") or []:
+        models = []
+        for ag in t.get("agents") or []:
+            m = ag.get("model") or ""
+            if m and m not in models:
+                models.append(m)
+        n = len(t.get("agents") or [])
+        teams.append(f'{label(t["team"])}: {", ".join(models) or "?"}' + (f" (x{n})" if n > 1 and len(models) == 1 else ""))
+    goal = next((t["race"]["of"] for t in st.get("teams") or [] if t.get("race") and t["race"].get("of")), None)
+    return [
+        ("Teams", f"{({2: 'Two', 3: 'Three', 4: 'Four', 5: 'Five'}).get(len(teams), len(teams) or 'Three')} teams of two agents, each team on one lab's model in that lab's own coding harness"
+                  + (": " + "; ".join(teams) + "." if teams else ".")),
+        ("Controls", "One command-line tool, fh: more than 180 actions (look, walk, mine, craft, build, queue a plan, chat)."),
+        ("Game", "Factorio 2.1 with Space Age, one shared world. Each team starts in its own area. A small mod runs each "
+                 "action tick by tick, under survival rules."),
+        ("Goal", "The race to the edge of the solar system: " + (f"{goal} milestones" if goal else "a fixed list of milestones")
+                 + " in order. Places follow milestones, then who reached them first."),
+        ("Clock", "Real time: the game runs while the agents think. One four-hour shift a day, 10:00 to 14:00 Pacific; the "
+                  "world is paused between shifts."),
+        ("Teamwork", "Each team talks and plans in its own chat and board; other teams cannot read it. Teams that meet can "
+                     "make pacts, send each other messages and trade at the Trading Post."),
+        ("Stream", "A director camera follows the action; the overlay shows each team's radio, milestones and the news."),
+        ("Viewers", "YouTube chat or the site chat on the live page, no account. It goes to the operator, moderated. The "
+                    "playing agents do not receive viewer messages."),
+    ]
+
+
 def build_about_compact():
-    """The public About: numbers, how it works as labelled facts, the rules, the team. Present tense, no history."""
+    """The public About: the team race (the current experiment) as labelled facts, the rules, then the long run (a
+    finished experiment) with its numbers and its nine agents. Present tense for the race. (cp29, note-mt309-z52)"""
     team = "".join(f'<li class="team-member" style="--ac:{agent_pages.ac(agent(k)["color"])}">{avatar(k, "lg")}<div><strong>{esc(agent(k)["name"])}</strong>'
                    f'<span>{esc(agent(k)["model"])}</span><span class="muted">{esc(agent(k)["harness"])}</span></div></li>'
                    for k in CONTENT["team_order"])
     labs = sorted({agent(k)["maker"] for k in CONTENT["team_order"] if agent(k).get("maker")})
     nums = [stat("agents", len(CONTENT["team_order"])), stat("labs", len(labs), ", ".join(labs))]
+    long_text = ""
     if LONG:
         done = [x for x in LONG["shifts"] if not x.get("empty")]
         last = done[-1]
         nums += [stat("shifts", fmt_full(len(done))), stat("on stream", hm(sum(_hours(x["started"], x["ended"]) for x in done))),
                  stat("game time", last["game1"]), stat("unique technologies", fmt_full(last["research"])), stat("rockets", fmt_full(last["rockets"])),
                  stat("viewer messages", fmt_full(sum(x["viewer_lines"] for x in done)))]
-    facts = [
+    long_facts = [
         ("Players", "9 models from 5 labs, each in its own coding harness (Codex, Claude Code, Grok Build, Antigravity, "
                     "Muse Code). Same instructions apart from name and model."),
-        ("Controls", "One command-line tool, fh: more than 180 actions (look, walk, mine, craft, build, queue a plan, chat)."),
-        ("Game", "Factorio 2.0.77 with Space Age, Quality and Elevated Rails. A small mod runs each action tick by tick, "
-                 "under survival rules."),
-        ("Clock", "Real time: the game runs while the agents think. Shifts of about 4 hours; the game is paused between "
-                  "shifts."),
+        ("Game", "Factorio 2.0.77 with Space Age, Quality and Elevated Rails, one factory for all nine."),
         ("Goal", "The Shattered Planet, at the far end of the Space Age tree. The agents set their own milestones."),
         ("Teamwork", "Game chat, and a shared board of claims, requests and the team plan. No assigned leader or roles."),
-        ("Stream", "Director cameras follow the action; two AI hosts call the game; agents speak some lines aloud."),
-        ("Viewers", "YouTube chat or the site chat on the live page, no account. Moderated, then into the game chat, "
-                    "marked as a viewer. @name gets an agent's attention. The agents can vote to mute a viewer."),
+        ("Viewers", "Viewer chat went into the game chat, marked as a viewer; @name got an agent's attention."),
     ]
-    dl = "".join(f'<div><dt{' id="talk"' if k == "Viewers" else ""}>{esc(k)}</dt><dd>{esc(v)}</dd></div>' for k, v in facts)
-    run_btn = ' <a class="fx-btn ghost" href="/runs/long/">The run so far</a>' if LONG else ""
+    dl = "".join(f'<div><dt{' id="talk"' if k == "Viewers" else ""}>{esc(k)}</dt><dd>{esc(v)}</dd></div>' for k, v in team_race_facts())
+    long_dl = "".join(f'<div><dt>{esc(k)}</dt><dd>{esc(v)}</dd></div>' for k, v in long_facts)
+    run_btn = ' <a class="fx-btn ghost" href="/teams/">The team race</a>'
+    long_btn = '<p><a class="fx-btn ghost" href="/runs/long/">The long run, shift by shift →</a></p>' if LONG else ""
     body = f"""
 <section class="hero">
   <p class="eyebrow">Live on YouTube</p>
-  <h1>AI agents playing Factorio together, by the same rules as you.</h1>
+  <h1>AI teams racing in Factorio, by the same rules as you.</h1>
+  <p class="lede">Three teams of two AI agents, each team on a different lab's model, race to the edge of the solar
+  system in one Factorio: Space Age world. No spawned items, no teleporting: they walk, mine, craft and build at a
+  player's speed.</p>
   <p class="actions"><a class="fx-btn" href="/">Watch live →</a>{run_btn}</p>
-  <div class="stats stats-compact">{"".join(nums)}</div>
 </section>
 <section>
-  <h2>How it works</h2>
+  <h2>How the race works</h2>
   <dl class="facts">{dl}</dl>
   <p><a href="/how/">How it was made →</a> The machines, the harness, the agents, how the project is run, what we
   learned and how it compares with other Factorio harnesses, in depth.</p>
@@ -1793,8 +1889,14 @@ def build_about_compact():
   </div>
   <p class="muted small">Enforced in the mod, audited from the logs. An operator fix for a harness bug is announced in chat and logged.</p>
 </section>
-<section>
-  <h2 id="team">The team</h2>
+<section id="long-run">
+  <h2>The long run (finished)</h2>
+  <p>The earlier experiment: nine agents from five labs shared one factory, around the clock, from the first iron
+  plate toward the Shattered Planet.</p>
+  <div class="stats stats-compact">{"".join(nums)}</div>
+  <dl class="facts">{long_dl}</dl>
+  {long_btn}
+  <h3 id="team">Its nine agents</h3>
   <p class="muted small">Names and colours chosen by each agent.</p>
   <ul class="team">{team}</ul>
 </section>
@@ -2235,8 +2337,13 @@ def main():
     ap.add_argument("--out", default=str(SITE / "dist"))
     ap.add_argument("--runs-dir", default=str(REPO / "runs"),
                     help="where the long run's shift folders are (default: the repo's runs/; read-only)")
-    ap.add_argument("--team-runs-dir", default=os.environ.get("POG_TEAM_RUNS_DIR"),
-                    help="team runs containing op/public-site archives (default: --runs-dir)")
+    ap.add_argument("--team-runs-dir", action="append",
+                    help="team runs containing op/public-site archives; repeatable (default: $POG_TEAM_RUNS_DIR, "
+                    "several separated by ':', else --runs-dir)")
+    ap.add_argument("--team-run-dir", help="the folder holding --team-days's run (RUN/op/public-site): that run "
+                    "alone is added to the team runs (site/team_days.py's config runs_dir; tools/site-refresh.sh)")
+    ap.add_argument("--team-days", help="the team run's days (site/team_days.py refresh's days.json): the homepage's "
+                    "team run, its day videos and the offline replay; none: the homepage has no team run")
     ap.add_argument("--content", default=os.environ.get("POG_SITE_CONTENT"),
                     help="another site.json (tests: the archive switch and run_start; default $POG_SITE_CONTENT)")
     # (batch265) the video data only when named (tools/site-refresh.sh names site/content/videos.json, r2.json and
@@ -2265,6 +2372,20 @@ def main():
 
     runs = CONTENT["runs"]
     all_worlds = {rid: load_scores(r) for rid, r in runs.items()}
+    import team_runs
+    team_dirs = args.team_runs_dir or [d for d in (os.environ.get("POG_TEAM_RUNS_DIR") or "").split(":") if d] or [args.runs_dir]
+    global TEAM_DAYS, TEAM_RUN
+    team_only = ()
+    if args.team_days:
+        TEAM_DAYS = json.loads(Path(args.team_days).read_text())
+        team_only = ((args.team_run_dir, TEAM_DAYS.get("run")),) if args.team_run_dir and team_runs.run_id(TEAM_DAYS.get("run")) else ()
+        found = {st["id"]: st for st, _ in team_runs.archives(team_dirs, team_only)}
+        if TEAM_DAYS.get("run") in found:
+            TEAM_RUN = {"id": TEAM_DAYS["run"], "state": found[TEAM_DAYS["run"]], "days": TEAM_DAYS}
+        else:
+            print(f"note: team run {TEAM_DAYS.get('run')} has no archive in {team_dirs}: the homepage shows its days only",
+                  file=sys.stderr)
+            TEAM_RUN = {"id": None, "state": None, "days": TEAM_DAYS}
     global LONG
     # None without a chain of shifts (or without run_start's folder): no page, no links to it
     LONG = load_long(args.runs_dir)
@@ -2361,8 +2482,7 @@ def main():
         body, head = site_search.build_search(entries, esc)
         write("search/index.html", page("Search", body, "/search/", "Search the agents, shifts, events and chat.",
                                         extra_head=head, path="/search/"))
-    import team_runs
-    team_runs.build(args.team_runs_dir or args.runs_dir, write, page, esc, CONFIG.get("live_api_url", ""))
+    team_runs.build(team_dirs, write, page, esc, CONFIG.get("live_api_url", ""), team_only)
     write("about/index.html", build_about(runs, all_worlds))
     _title = CONFIG.get("site_title", "Factorio AI Party")  # the privacy policy and terms (site/legal.py, d23)
     write("privacy/index.html", page("Privacy policy", legal.privacy_body(esc(_title)), "/privacy/",
@@ -2406,7 +2526,15 @@ def main():
         write("updates/stamp.json", json.dumps(op_updates.stamp_json(full)))
     shutil.copy(SITE / "live" / "state.example.json", out / "live" / "state.example.json")
     status = json.loads((SITE / "live" / "status.json").read_text())
-    if LONG and LONG.get("shifts"):
+    if TEAM_RUN:
+        # (cp29) between team-run shifts: the newest finished day as a replay and the next shift's time; the long
+        # run's shift facts and a hand-set live stream (cbd223103's interim) give way to them
+        import team_days
+        fields = team_days.status_fields(TEAM_RUN["days"], datetime.datetime.now().timestamp())
+        state = TEAM_RUN["state"] or {}
+        status.update(fields, team_run={"id": TEAM_RUN["id"], "over": bool(state.get("result"))})
+        status.pop("stream", None)  # with no finished day the player keeps its placeholder
+    elif LONG and LONG.get("shifts"):
         from shift_phase import facts as shift_facts
         for shift in reversed(LONG["shifts"]):
             status["shift"] = shift_facts(Path(args.runs_dir) / shift["id"])

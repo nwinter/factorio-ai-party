@@ -37,8 +37,18 @@ def main():
         home = (out / "index.html").read_text()
         nav = re.search(r'<nav class="site-nav" id="site-nav" aria-label="Main">(.*?)</nav>', home, re.S).group(1)
         main_part, more = nav.split('<details class="nav-more">')
-        assert re.findall(r">([^<]+)</a>", main_part) == ["Live", "Team runs", "The run", "Agents", "Timeline", "Chronicle", "Chat",
+        # (cp29, note-mt309-z52) Live, Team race, then the long run's pages as one group, then About
+        assert re.findall(r">([^<]+)</a>", main_part) == ["Live", "Team race", "Overview", "Agents", "Timeline", "Chronicle", "Chat",
                                                           "Search", "About"], main_part
+        group = main_part.split('<details class="nav-more nav-long">')[1].split('</details>')[0]
+        assert '<summary>The long run</summary>' in group and '<span class="nav-group-head">The long run (finished)</span>' in group
+        assert re.findall(r">([^<]+)</a>", group) == ["Overview", "Agents", "Timeline", "Chronicle", "Chat", "Search"], group
+        assert main_part.index('nav-long') < main_part.index('>About</a>')
+        assert 'class="long-strip"' not in home
+        agents = (out / "agents" / "index.html").read_text()
+        assert '<details class="nav-more nav-long is-current">' in agents
+        strip = re.search(r'<p class="long-strip">(.*?)</p>', agents).group(1)
+        assert strip.startswith("The long run · a finished experiment: nine agents from five labs, one factory, ") and "team race" in strip, strip
         assert re.findall(r">([^<]+)</a>", more) == ["Polls", "Ideas", "Updates", "How it was made", "GitHub"], more
         assert '<summary>More<span class="nav-dot" hidden></span></summary>' in more
         assert '<button class="nav-toggle fx-btn" type="button" aria-expanded="false" aria-controls="site-nav">Menu' in home

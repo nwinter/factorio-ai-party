@@ -109,6 +109,11 @@ def restore(snapshot):
     return out
 
 
+def empty(state):
+    """No team data: every team stale with no tick (an unreachable world's snapshot)."""
+    return all(t.get('stale') and not t.get('tick') for t in state.get('teams') or [])
+
+
 class Archive:
     """SQLite deduplicates event history across restarts; only constructed public fields are written."""
     def __init__(self, folder, ident):
@@ -122,9 +127,13 @@ class Archive:
         self.db.commit()
 
     def save(self, state):
+        """Write a snapshot and its events; False (nothing written) for a snapshot with no team data."""
         state = restore(state)
         if not state or state['id'] != self.ident:
             raise ValueError('invalid public team snapshot')
+        if empty(state):
+            # (cp29, note-mt309-z51) an outage's snapshot (every team stale at tick 0) never replaces the standings
+            return False
         with self.db:
             meta = dict(self.db.execute('SELECT key, value FROM meta'))
             epoch = int(meta.get('epoch', 0))
@@ -134,6 +143,10 @@ class Archive:
                     (f'restore:{epoch}', state['tick'], json.dumps({'id': f'restore:{epoch}', 'kind': 'restore',
                      'tick': state['tick'], 'team': '', 'text': 'A saved world was restored. Earlier events remain in the archive.'})))
             for row in state['events']:
+                # (cp29) an event already kept under an earlier epoch is the same fact: a restored world's next
+                # snapshots repeat the events before the save and add none again
+                if self.db.execute('SELECT 1 FROM events WHERE id LIKE ?', (f'%:{row["id"]}',)).fetchone():
+                    continue
                 self.db.execute('INSERT OR IGNORE INTO events VALUES (?, ?, ?)',
                                 (f'{epoch}:{row["id"]}', row['tick'], json.dumps(row)))
             for k, v in {'epoch': epoch, 'tick': state['tick']}.items():
@@ -141,14 +154,16 @@ class Archive:
         tmp = self.folder / 'state.tmp'
         tmp.write_text(json.dumps(state, allow_nan=False) + '\n')
         tmp.replace(self.folder / 'state.json')
+        return True
 
     def close(self):
         self.db.close()
 
 
-def load(runs_dir):
+def load(runs_dir, only=None):
+    """Archived runs under runs_dir (RUN/op/public-site/state.json); only: that one run."""
     found = []
-    for p in sorted(Path(runs_dir).glob('*/op/public-site/state.json')):
+    for p in sorted(Path(runs_dir).glob(f'{only or "*"}/op/public-site/state.json')):
         try:
             row = restore(json.loads(p.read_text()))
         except (OSError, ValueError, TypeError):
@@ -197,7 +212,7 @@ def event_pages(folder, state):
 
 
 def shell(api, esc, ident=None, archive=False):
-    title = 'Team run ' + ident if ident else 'Team runs'
+    title = 'Team run ' + ident if ident else 'The team race'
     return (f'<h1>{esc(title)}</h1><p class="lede">The race to the solar system’s edge.</p>'
             f'<section id="team-run" data-api="{esc(api)}" data-run="{esc(ident or "")}" '
             f'data-archive="{str(archive).lower()}" aria-label="Team run progress">'
@@ -207,17 +222,40 @@ def shell(api, esc, ident=None, archive=False):
             '<h2>Contacts, pacts and trades</h2><div id="team-run-events"></div></section>')
 
 
-def build(runs_dir, write, page, esc, api):
+def archives(runs_dirs, runs=()):
+    """Every archived run, newest first; a run found in several folders (cp29: the run's own worktree and the main
+    checkout) counts once, by its newest snapshot. runs: (runs_dir, run id) pairs, each adding that one run only."""
     bundled = Path(__file__).resolve().parent / 'content/team-runs'
-    by_id = {s['id']: (s, folder) for s, folder in load(bundled) + load(runs_dir)}
-    archives = sorted(by_id.values(), key=lambda pair: pair[0]['now'], reverse=True)
+    dirs = [runs_dirs] if isinstance(runs_dirs, (str, Path)) else list(runs_dirs or [])
+    by_id = {}
+    for s, folder in load(bundled) + [row for d in dirs for row in load(d)] + [row for d, r in runs for row in load(d, r)]:
+        if s['id'] not in by_id or s['now'] > by_id[s['id']][0]['now']:
+            by_id[s['id']] = (s, folder)
+    return sorted(by_id.values(), key=lambda pair: pair[0]['now'], reverse=True)
+
+
+def home_section(api, esc, ident, heading='The team race'):
+    """(cp29, note-mt309-z51) The home page's team run: the /teams/ component, fed by the live API during a shift and
+    by the run's archived snapshot (/teams/ID/state.json) otherwise."""
+    return (f'<section class="home-team-run" aria-labelledby="team-run-h"><h2 id="team-run-h">{esc(heading)}</h2>'
+            f'<div id="team-run" data-api="{esc(api)}" data-run="{esc(ident)}" data-archive="false" '
+            f'data-snapshot="/teams/{esc(ident)}/state.json">'
+            '<p id="team-run-status" role="status">Waiting for a team run snapshot.</p><div id="team-run-result"></div>'
+            '<p>Places follow milestones toward the edge, then who reached them first. Coin is shown separately.</p>'
+            '<div id="team-run-teams" class="team-run-grid"></div>'
+            '<h3>Contacts, pacts and trades</h3><div id="team-run-events"></div>'
+            f'<p><a href="/teams/{esc(ident)}/">The full history</a> · <a href="/teams/">All team runs</a></p></div></section>')
+
+
+def build(runs_dirs, write, page, esc, api, runs=()):
+    archives_ = archives(runs_dirs, runs)
     links = ''.join(f'<li><a href="/teams/{esc(s["id"])}/">{esc(s["id"])}</a> · '
                     f'{"Game over" if s["result"] else "Archived snapshot; no recorded result"} · '
-                    f'{esc(duration(s["tick"]))} game time</li>' for s, _ in archives)
+                    f'{esc(duration(s["tick"]))} game time</li>' for s, _ in archives_)
     head = '<link rel="stylesheet" href="/static/team-runs.css"><script src="/static/team-runs.js" defer></script>'
     body = shell(api, esc) + '<h2>Past team runs and tests</h2><ul>' + (links or '<li>No archived team tests yet.</li>') + '</ul>'
-    write('teams/index.html', page('Team runs', body, '/teams/', extra_head=head, path='/teams/'))
-    for state, folder in archives:
+    write('teams/index.html', page('The team race', body, '/teams/', extra_head=head, path='/teams/'))
+    for state, folder in archives_:
         ident = state['id']
         write(f'teams/{ident}/state.json', json.dumps(state, allow_nan=False))
         body = shell(api, esc, ident, archive=True) + '<p>Historical test snapshots reflect the rules and records available at the time. Events outside the retained history may be missing.</p><p><a href="/teams/">All team runs</a></p>'

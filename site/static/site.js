@@ -14,19 +14,21 @@
 
   // the nav (batch270): the Menu button on a phone shows the whole list, with More's links in it; More closes on a
   // click outside it or Escape
-  var hdr = document.querySelector('.site-header'), tog = document.querySelector('.nav-toggle'), more = document.querySelector('.nav-more');
+  // (cp29) every disclosure in the nav (The long run, More) behaves the same way
+  var hdr = document.querySelector('.site-header'), tog = document.querySelector('.nav-toggle');
+  var groups = Array.prototype.slice.call(document.querySelectorAll('.nav-more'));
   if (tog && hdr) {
     tog.addEventListener('click', function () {
       var open = hdr.classList.toggle('nav-open');
       tog.setAttribute('aria-expanded', open ? 'true' : 'false');
-      if (more) more.open = open;
+      groups.forEach(function (g) { g.open = open; });
     });
   }
-  if (more) {
+  if (groups.length) {
     document.addEventListener('click', function (e) {
-      if (more.open && !more.contains(e.target) && !(hdr && hdr.classList.contains('nav-open'))) more.open = false;
+      groups.forEach(function (g) { if (g.open && !g.contains(e.target) && !(hdr && hdr.classList.contains('nav-open'))) g.open = false; });
     });
-    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') more.open = false; });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') groups.forEach(function (g) { g.open = false; }); });
   }
   // A poll open: "open" beside Polls and a dot on More and Menu. The homepage's and /polls/'s poll script reports it
   // (PogNav.polls); other pages ask the live API's /v1/polls at most once in 10 minutes per tab.
