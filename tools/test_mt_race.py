@@ -315,6 +315,8 @@ class ProjectionTest(unittest.TestCase):
         js=(ROOT/'tools/mt/public-overlay.js').read_text()
         self.assertIn("'letterSpacing' in ctx",js)       # Chrome 99+: used only where present
         self.assertIn('Graphics copyright Wube Software',js);self.assertIn('CREDIT_EVERY = 3600',js)
+        # cp30: a resizing rail line keeps one layout at full strength (no fade through blank at e = .5)
+        self.assertIn('function resizing(e, x, y, w, h, layout)',js);self.assertNotIn('Math.abs(e - .5)',js)
 
 
 class IdentityTest(unittest.TestCase):

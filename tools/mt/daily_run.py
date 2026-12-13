@@ -227,6 +227,18 @@ def stream_check(op, run, daily, day):
           f"(stop --keep-world, stream stop, A --install, B)")
     return True
 HOLD_LOCK_S = 300
+STEP_LOCK_S = 60   # (cp30a) how long a start, adopt, hold or end waits for the watch to release agents.lock
+
+
+def agents_lock(op):
+    """(cp30a, note-mt309-z56) agents.lock for a step's seat change, waiting up to STEP_LOCK_S for the watch's gap: the
+    watch holds it through each loop, and at the window's end it is stopping the same seats, so a non-blocking lock
+    raised EAGAIN ([Errno 35], Dec 9 and 13) and the step waited for the next poll. Past the bound: a clear error,
+    nothing changed, the next step retries."""
+    handle = lock_within(op/'agents.lock', STEP_LOCK_S)
+    if handle is None:
+        raise RuntimeError(f'agents.lock stayed busy for {STEP_LOCK_S} s (the watch holds it): nothing changed; the next step retries')
+    return handle
 
 
 def pending_hold(op, daily, now):
@@ -418,7 +430,7 @@ def step(run, window, tz, execute, now=None):
     if not execute:
         return action
     if action[0] == 'start':
-        with lock(op/'agents.lock'):
+        with agents_lock(op):
             state = read(op/'full-run.json')
             state['phase'] = 'running'; state['session_rule'] = True; state.pop('session_stop', None)
             names = list(state['agents'])
@@ -434,7 +446,7 @@ def step(run, window, tz, execute, now=None):
         full_run.event(op, 'session-started', day=day, minutes=action[1])
         stream_launch(op, run, daily, day, 'start')
     elif action[0] == 'adopt':
-        with lock(op/'agents.lock'):
+        with agents_lock(op):
             state = read(op/'full-run.json')
             state['session_rule'] = True
             state['max_shifts'] = max(a['shift'] for a in state['agents'].values())
@@ -449,7 +461,7 @@ def step(run, window, tz, execute, now=None):
         full_run.event(op, 'session-adopted', day=day, minutes=action[1])
         stream_launch(op, run, daily, day, 'start')
     elif action[0] == 'hold':
-        with lock(op/'agents.lock'):
+        with agents_lock(op):
             state = read(op/'full-run.json')
             for a in state['agents'].values():
                 full_run.stop_client(a); a['held'] = True; a['hold_reason'] = 'window'; a['completed'] = True
@@ -461,7 +473,7 @@ def step(run, window, tz, execute, now=None):
             start_watcher(op, run); alert(op, 'daily-watch-restarted', f'{run}: the watch was not running in the window')
         stream_check(op, run, daily, day)
     elif action[0] == 'end':
-        with lock(op/'agents.lock'):
+        with agents_lock(op):
             state = read(op/'full-run.json')
             for a in state['agents'].values():
                 full_run.stop_client(a); a['held'] = True; a['hold_reason'] = 'window'; a['completed'] = True

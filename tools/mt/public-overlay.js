@@ -514,21 +514,22 @@ function drawBubble(it, x, y, w, h, e, life) {
   }
   if (!speaks(it)) { ctx.save(); ctx.globalAlpha *= clamp(life * 1.4 - .2, 0, 1); drawNote(it, x, y, w, h); pop(); return; }
   ctx.save(); ctx.globalAlpha *= clamp(life * 1.4 - .2, 0, 1);
-  const big = e > .5, body = ctx.globalAlpha * clamp(Math.abs(e - .5) * 4, 0, 1);  // the two layouts cross-fade inside one plate
   if (it.kind === 'viewer') {
     const bx = x + 56, bw = w - 56, src = it.source === 'youtube' ? ['YOUTUBE', '#ff6a5c'] : ['SITE', C.amber];
-    plate(bx, y, bw, h, {cut: 10, corners: 'tr,bl', fill: '#3b3a3a', fill2: '#313030'}); ctx.globalAlpha = body;
+    plate(bx, y, bw, h, {cut: 10, corners: 'tr,bl', fill: '#3b3a3a', fill2: '#313030'});
     const tw2 = tag(src[0], bx + 12, y + 9, src[1], {solid: true, ink: '#1a1210'});
     text('VIEWER', bx + 20 + tw2, y + 24, font(13, 700), C.muted, {ls: 1});
-    const f = big ? font(21, 600) : SMALL, pitch = big ? 28 : 24; let lines = wrap(it.text, f, bw - 28, big ? 6 : 2);
-    if (big) lines = typed(lines, it);
-    lines.forEach((l, i) => text(l, bx + 14, y + 34 + (big ? 21 : 18) + i * pitch, f, C.text));
+    resizing(e, bx, y, bw, h, big => {
+      const f = big ? font(21, 600) : SMALL, pitch = big ? 28 : 24; let lines = wrap(it.text, f, bw - 28, big ? 6 : 2);
+      if (big) lines = typed(lines, it);
+      lines.forEach((l, i) => text(l, bx + 14, y + 34 + (big ? 21 : 18) + i * pitch, f, C.text));
+    });
     const rc = receipt(it);
     if (rc) { const ry = y + h - 14, done = rc.startsWith('SENT TO ALL'); text((done ? '✓✓ ' : rc.includes('OF') || rc.startsWith('SENT') ? '✓ ' : '') + rc, bx + 14, ry, font(12, 700), done ? C.green : C.muted, {ls: .8}); }
     pop(); return;
   }
   const a = who(it.team, it.name), col = teamColor(it.team), dip = it.kind === 'diplomacy', other = dip ? teamColor(it.to_team) : col;
-  plate(x, y, w, h, {cut: 12, corners: 'tr,bl', fill: mix('#302e2d', col, big ? .13 : .08), fill2: mix('#262524', col, .05)});
+  plate(x, y, w, h, {cut: 12, corners: 'tr,bl', fill: mix('#302e2d', col, .08 + .05 * e), fill2: mix('#262524', col, .05)});
   box(x, y, 6, h - 12, col); ctx.beginPath(); ctx.moveTo(x, y + h - 12); ctx.lineTo(x + 6, y + h - 12); ctx.lineTo(x + 6, y + h - 6); ctx.closePath(); ctx.fillStyle = col; ctx.fill();
   let top = y;
   if (dip) {  // a treaty line: both teams' colours and a gold header
@@ -539,25 +540,33 @@ function drawBubble(it, x, y, w, h, e, life) {
     top = y + 26;
   }
   const stamp = clockOf(it.tick), lane = dip ? '' : laneOf(it);
-  ctx.globalAlpha = body;
-  if (big) {
-    portrait(a, x + 18, top + 12, 72, col);
-    const nf = font(28, 800, 'disp'), nx = x + 104, room = x + w - 14 - nx;
-    let ox = 0; if (a.icon) { icon('item', a.icon, nx, top + 16, 24); ox = 30; } else if (a.glyph) ox = text(a.glyph, nx, top + 38, font(22, 700), bright(a.tone)) + 8;
-    text(agentName(a, nf, room - ox - width(stamp, font(14, 600)) - 10, true), nx + ox, top + 40, nf, C.ink);
-    text(stamp, x + w - 14, top + 38, font(14, 600), C.dim, {align: 'right'});
-    const tw2 = tag(it.team.toUpperCase(), nx, top + 50, col, {solid: true});
-    if (lane) { const lx = nx + tw2 + 10, locked = !it.reply; if (locked) padlock(lx, top + 53, C.muted); text(fit(lane, font(13, 700), room - tw2 - 26, .8), lx + (locked ? 16 : 0), top + 65, font(13, 700), it.reply ? C.cyan : C.muted, {ls: .8}); }
-    typed(wrap(it.text, BIG, w - 34, 7), it).forEach((l, i) => text(l, x + 20, top + 96 + 23 + i * 30, BIG, C.ink));
-  } else {
-    portrait(a, x + 16, top + 10, 48, col);
-    const nx = x + 76, room = x + w - 14 - nx, nf = font(17, 700), sw = width(stamp, font(13, 600));
-    text(agentName(a, nf, room - sw - 8), nx, top + 25, nf, bright(col));
-    if (lane) { const locked = !it.reply; if (locked) padlock(nx, top + 31, C.dim); text(fit(lane, font(11, 700), room - 16, .5), nx + (locked ? 15 : 0), top + 42, font(11, 700), it.reply ? C.cyan : C.muted, {ls: .5}); }
-    text(stamp, x + w - 14, top + 24, font(13, 600), C.dim, {align: 'right'});
-    wrap(it.text, SMALL, w - 90, dip ? 3 : 2).forEach((l, i) => text(l, nx, top + (dip ? 49 : 67) + i * 24, SMALL, C.text));
-  }
+  resizing(e, x, top, w, y + h - top, big => {
+    if (big) {
+      portrait(a, x + 18, top + 12, 72, col);
+      const nf = font(28, 800, 'disp'), nx = x + 104, room = x + w - 14 - nx;
+      let ox = 0; if (a.icon) { icon('item', a.icon, nx, top + 16, 24); ox = 30; } else if (a.glyph) ox = text(a.glyph, nx, top + 38, font(22, 700), bright(a.tone)) + 8;
+      text(agentName(a, nf, room - ox - width(stamp, font(14, 600)) - 10, true), nx + ox, top + 40, nf, C.ink);
+      text(stamp, x + w - 14, top + 38, font(14, 600), C.dim, {align: 'right'});
+      const tw2 = tag(it.team.toUpperCase(), nx, top + 50, col, {solid: true});
+      if (lane) { const lx = nx + tw2 + 10, locked = !it.reply; if (locked) padlock(lx, top + 53, C.muted); text(fit(lane, font(13, 700), room - tw2 - 26, .8), lx + (locked ? 16 : 0), top + 65, font(13, 700), it.reply ? C.cyan : C.muted, {ls: .8}); }
+      typed(wrap(it.text, BIG, w - 34, 7), it).forEach((l, i) => text(l, x + 20, top + 96 + 23 + i * 30, BIG, C.ink));
+    } else {
+      portrait(a, x + 16, top + 10, 48, col);
+      const nx = x + 76, room = x + w - 14 - nx, nf = font(17, 700), sw = width(stamp, font(13, 600));
+      text(agentName(a, nf, room - sw - 8), nx, top + 25, nf, bright(col));
+      if (lane) { const locked = !it.reply; if (locked) padlock(nx, top + 31, C.dim); text(fit(lane, font(11, 700), room - 16, .5), nx + (locked ? 15 : 0), top + 42, font(11, 700), it.reply ? C.cyan : C.muted, {ls: .5}); }
+      text(stamp, x + w - 14, top + 24, font(13, 600), C.dim, {align: 'right'});
+      wrap(it.text, SMALL, w - 90, dip ? 3 : 2).forEach((l, i) => text(l, nx, top + (dip ? 49 : 67) + i * 24, SMALL, C.text));
+    }
+  });
   pop();
+}
+// A resizing line keeps its text at full strength: the big layout until the plate is halfway down, then the small one,
+// clipped to the plate while it moves (cp30: the old fade, |e - .5| * 4 for both layouts, left a shrinking line blank
+// for 2-3 frames, which read as a flicker on the stream).
+function resizing(e, x, y, w, h, layout) {
+  if (e <= 0 || e >= 1) { layout(e >= 1); return; }
+  ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip(); layout(e > .5); pop();
 }
 function drawRail() {
   const r = R.rail; plate(r.x, r.y, r.w, r.h, {cut: 14, corners: 'tr,bl', fill: '#242322', fill2: '#1c1b1a'});
