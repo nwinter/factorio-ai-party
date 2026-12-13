@@ -1705,9 +1705,14 @@ def build_experiments(runs, all_worlds):
 
 
 def build_home(runs, all_worlds):
-    """The homepage is the live show (Nick: "just drop people right into it"), then a compact way into the rest."""
-    cards = [("/about/", "About the project", "Nine models from five labs share one Factorio factory, by the same rules as a "
-              "player. How it works, the fair-play rules, the team.")]
+    """The homepage is the live show (Nick: "just drop people right into it"), then a compact way into the rest. Since
+    the team race (Nick d68) the long run's summary and video strip are on its own pages, not here."""
+    cards = [("/teams/", "Team runs", "The team race: standings, contacts, pacts and trades, and the earlier team tests.")]
+    if LONG:
+        done = [x for x in LONG["shifts"] if not x.get("empty")]
+        cards.append(("/runs/long/", "The long run", f"The earlier experiment: nine agents from five labs shared one factory "
+                      f"for {fmt_full(len(done))} shifts. Its shifts, videos, agents and chat."))
+    cards.append(("/about/", "About the project", "How it works, the fair-play rules, the agents."))
     if archive():
         sf = run_final(all_worlds["shake1"]["n"])
         cards += [("/experiments/", "Experiments", "What each run tested and what it found."),
@@ -1716,11 +1721,12 @@ def build_home(runs, all_worlds):
                   ("/studies/", "Studies", "Write-ups of the runs: what went wrong, what changed.")]
     links = "".join(f'<a class="home-card" href="{href}"><h3>{esc(t)}</h3><p class="muted">{esc(d)}</p></a>'
                     for href, t, d in cards)
-    body = live_app(CONFIG.get("site_title", "Player of Games"), "/?demo=1", VIDEO_STRIP) + (run_summary(LONG) if LONG else "") + f"""
+    body = live_app(CONFIG.get("site_title", "Player of Games"), "/?demo=1") + f"""
 <section class="home-more" aria-labelledby="more-h">
   <h2 id="more-h">The project</h2>
-  <p class="lede">AI agents playing Factorio together, by the same rules as you: no spawned items, no teleporting,
-  walking and building at a player's speed, talking in game chat. Shifts run through the night on one world.</p>
+  <p class="lede">Three teams of two AI agents, each team on a different lab's model, race to the edge of the solar
+  system in one Factorio: Space Age world, by the same rules as you: no spawned items, no teleporting, walking and
+  building at a player's speed, talking in game chat. Shifts run from 10:00 to 14:00 Pacific.</p>
   <div class="home-cards">{links}</div>
 </section>
 """

@@ -203,8 +203,8 @@ def main():
         assert "▶ Watch" in page and 'href="#start"' not in page and 'href="/videos/"' in (out / "index.html").read_text()
         watch = (out / "videos" / "shift-1" / "index.html").read_text()  # its player page, with the site's header
         assert '<body class="watch">' in watch and 'class="site-nav"' in watch and 'id="pl-data"' in watch
-        home = (out / "index.html").read_text()
-        assert 'class="home-videos"' in home and 'href="/videos/shift-1/" aria-label="Play shift 1"' in home
+        home = (out / "index.html").read_text()  # (Nick d68) the long run's strip is off the homepage; the nav has /videos/
+        assert 'class="home-videos"' not in home and 'href="/videos/"' in home
     print("test_videos_page: ok")
 
 
