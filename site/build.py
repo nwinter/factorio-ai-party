@@ -2530,7 +2530,10 @@ def main():
         # (cp29) between team-run shifts: the newest finished day as a replay and the next shift's time; the long
         # run's shift facts and a hand-set live stream (cbd223103's interim) give way to them
         import team_days
-        fields = team_days.status_fields(TEAM_RUN["days"], datetime.datetime.now().timestamp())
+        # (cp30c, note-mt309-z62) POG_SITE_NOW (epoch seconds) is a test's clock: upcoming() drops a day scheduled
+        # over 6 h before now, so a fixture's next shift fell out on the real clock (main red from Dec 13 16:00 PST)
+        now = float(os.environ.get("POG_SITE_NOW") or datetime.datetime.now().timestamp())
+        fields = team_days.status_fields(TEAM_RUN["days"], now)
         state = TEAM_RUN["state"] or {}
         status.update(fields, team_run={"id": TEAM_RUN["id"], "over": bool(state.get("result"))})
         status.pop("stream", None)  # with no finished day the player keeps its placeholder

@@ -97,7 +97,7 @@ class Days(unittest.TestCase):
             self.assertNotIn('somewhere', json.dumps(out))
 
 
-def build(d, days):
+def build(d, days, now=NOW):
     """A build with the long run's fixture, the team run 'days' archived, and DAYS as days.json."""
     runs = d / 'runs'
     runs.mkdir(exist_ok=True)
@@ -113,7 +113,8 @@ def build(d, days):
     out = d / ('dist-' + str(len(list(d.glob('dist-*')))))
     p = subprocess.run([sys.executable, str(SITE / 'build.py'), '--out', str(out), '--runs-dir', str(runs),
                         '--content', str(d / 'content.json'), '--team-days', str(d / 'days.json'),
-                        '--team-runs-dir', str(runs)], capture_output=True, text=True, env=dict(os.environ, POG_TEST='1'))
+                        '--team-runs-dir', str(runs)], capture_output=True, text=True,
+                       env=dict(os.environ, POG_TEST='1', POG_SITE_NOW=str(now)))   # (cp30c) the fixture's clock
     assert p.returncode == 0, p.stderr[-2000:]
     return out
 
@@ -139,6 +140,10 @@ class Home(unittest.TestCase):
             st = json.loads((out / 'live/status.json').read_text())
             self.assertEqual(st['replay']['youtube_video_id'], 'BBBBBBBBBB2')
             self.assertEqual(st['next']['when'], '2026-12-13T18:00:00Z')
+            # (cp30c) the build's clock is POG_SITE_NOW: three days on, Day 5 has fallen out of the next shift
+            later = json.loads((build(Path(d), DAYS, now=NOW + 3 * 86400) / 'live/status.json').read_text())
+            self.assertNotEqual((later.get('next') or {}).get('title'), 'Day 5 of the team race')
+            self.assertEqual(later['replay']['youtube_video_id'], 'BBBBBBBBBB2')
             self.assertEqual(st['team_run'], {'id': 'days', 'over': False})
             self.assertNotIn('stream', st)
             self.assertNotIn('shift', st)                     # the long run's shift facts give way
