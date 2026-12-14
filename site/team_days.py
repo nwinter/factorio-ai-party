@@ -127,6 +127,18 @@ def status_fields(data, now):
     return out
 
 
+def drop_past_next(status, fields, now):
+    """(cp30d, note-mt309-z62 14:55) with no team day upcoming, status.json's hand-set 'next' stays only while its time
+    is still ahead: a past one (Dec 14: 'Day 4', Dec 13 10:00) would read as the next shift. One that cannot be read
+    stays. FIELDS' own next (from upcoming(), up to 6 h after its start) is never touched."""
+    nxt = status.get('next')
+    if 'next' not in fields and isinstance(nxt, dict):
+        when = stamp(nxt.get('when'))
+        if when is not None and when <= now:
+            status.pop('next')
+    return status
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('command', choices=['refresh'])

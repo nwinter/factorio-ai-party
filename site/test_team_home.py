@@ -75,6 +75,18 @@ class Days(unittest.TestCase):
         none = {'run': 'days', 'days': [day(1, 'AAAAAAAAAA1', status='ready', scheduled='2026-12-01T18:00:00Z')]}
         self.assertEqual(td.status_fields(none, NOW), {})
 
+    def test_a_past_hand_set_next_is_dropped(self):
+        # (cp30d) no team day upcoming: status.json's own next stays only while it is ahead; upcoming()'s next stays
+        hand = {'title': 'Day 4 of the team race', 'when': '2026-12-13T10:00:00-08:00'}
+        at = td.stamp(hand['when'])
+        self.assertNotIn('next', td.drop_past_next({'next': dict(hand)}, {}, at + 1))
+        self.assertEqual(td.drop_past_next({'next': dict(hand)}, {}, at - 1)['next'], hand)
+        shift = {'title': 'Day 5 of the team race', 'when': '2026-12-13T18:00:00Z'}
+        self.assertEqual(td.drop_past_next({'next': shift}, {'next': shift}, td.stamp(shift['when']) + 3600)['next'], shift)
+        odd = {'next': {'title': 'Soon', 'when': 'soon'}}
+        self.assertEqual(td.drop_past_next(dict(odd), {}, at)['next'], odd['next'])
+        self.assertEqual(td.drop_past_next({}, {}, at), {})
+
     def test_refresh_writes_public_fields_only(self):
         class Api:
             def call(self, method, url):
@@ -140,9 +152,9 @@ class Home(unittest.TestCase):
             st = json.loads((out / 'live/status.json').read_text())
             self.assertEqual(st['replay']['youtube_video_id'], 'BBBBBBBBBB2')
             self.assertEqual(st['next']['when'], '2026-12-13T18:00:00Z')
-            # (cp30c) the build's clock is POG_SITE_NOW: three days on, Day 5 has fallen out of the next shift
-            later = json.loads((build(Path(d), DAYS, now=NOW + 3 * 86400) / 'live/status.json').read_text())
-            self.assertNotEqual((later.get('next') or {}).get('title'), 'Day 5 of the team race')
+            # (cp30c) the build's clock is POG_SITE_NOW: ten years on, Day 5 has fallen out of the next shift
+            later = json.loads((build(Path(d), DAYS, now=NOW + 3650 * 86400) / 'live/status.json').read_text())
+            self.assertNotIn('next', later)                  # (cp30d) nor the hand-set next, long past by then
             self.assertEqual(later['replay']['youtube_video_id'], 'BBBBBBBBBB2')
             self.assertEqual(st['team_run'], {'id': 'days', 'over': False})
             self.assertNotIn('stream', st)
