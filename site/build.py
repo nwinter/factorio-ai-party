@@ -2536,6 +2536,7 @@ def main():
         fields = team_days.status_fields(TEAM_RUN["days"], now)
         state = TEAM_RUN["state"] or {}
         status.update(fields, team_run={"id": TEAM_RUN["id"], "over": bool(state.get("result"))})
+        team_days.drop_past_next(status, fields, now)  # (cp30d) a hand-set next shift that has passed
         status.pop("stream", None)  # with no finished day the player keeps its placeholder
     elif LONG and LONG.get("shifts"):
         from shift_phase import facts as shift_facts
