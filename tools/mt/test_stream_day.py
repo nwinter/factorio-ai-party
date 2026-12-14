@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -153,16 +154,18 @@ class Guard(unittest.TestCase):
 
 
 class StartStop(unittest.TestCase):
-    def go(self, fn, phases, steps, guard=None, on_sleep=None):
+    def go(self, fn, phases, steps, guard=None, on_sleep=None, files=None):
         alerts, ran = [], []
         with tempfile.TemporaryDirectory() as d:
             op = Path(d); state = {'s': dict(phases)}
             run_state.write(op/'broadcast.json', receipt())
+            for k, v in (files or {}).items(): run_state.write(op/k, v)
             def run_step(op_, args, timeout):
                 name = Path(str(args[1])).name + ' ' + str(args[2]); ran.append(name)
-                rc, after = steps.get(name, (0, {}))
-                for k, v in after.items(): run_state.write(op/k, dict(phase=v, pid=1))
-                return rc, 'out'
+                rc, after, *out = steps.get(name, (0, {}))
+                t = time.time()
+                for k, v in after.items(): run_state.write(op/k, dict(phase=v, pid=1, started=t, ended=t))
+                return rc, out[0] if out else 'out'
             with patch.object(stream_day, 'op_dir', lambda r: op), patch.object(stream_day, 'phases', lambda op, r: state['s']),\
                  patch.object(stream_day, 'guard', guard if callable(guard) else lambda op, day: guard),\
                  patch.object(stream_day, 'run_step', run_step),\
@@ -248,6 +251,50 @@ class StartStop(unittest.TestCase):
         out, ran, alerts, _ = self.go(lambda r, now: self._stop(r, now), live, {'public_session.py stop': (1, {})})
         self.assertEqual((out, [k for k, _ in alerts]), ('failed', ['stream-stop-failed']))
         self.assertIn('run C by hand', alerts[0][1])
+
+    def test_a_stale_session_file_is_not_the_new_session(self):
+        # (cp30b, note-mt309-z60) Dec 14 10:02:32: public_session start returned before its supervisor wrote
+        # 'starting'; Dec 13's 'stopped' read as a failure and alerted 'run B by hand' 28 s before the stream went live
+        ready = dict(stream='ready', stream_owned=True, session='stopped', session_owned=False)
+        old = time.time() - 86400
+        stale = {'public-session.json': dict(phase='stopped', pid=47282, started=old - 14400, ended=old)}
+        start = {'public_session.py start': (0, {}, 'supervisor 96523 /op/public-session.log')}
+        ticks = {'n': 0}
+        def supervisor(op):
+            ticks['n'] += 1
+            if ticks['n'] == 3:   # the supervisor's first write: its own pid
+                run_state.write(op/'public-session.json', dict(phase='starting', pid=96523, started=time.time()))
+            if ticks['n'] == 9:
+                run_state.write(op/'public-session.json', dict(phase='live', pid=96523, started=time.time(),
+                                                               live_at=time.time()))
+        out, ran, alerts, log = self.go(stream_day.start, ready, start, on_sleep=supervisor, files=stale)
+        self.assertEqual((out, ran, [k for k, _ in alerts]), ('live', ['public_session.py start'], ['stream-live']))
+        self.assertGreaterEqual(ticks['n'], 9)
+        # the new supervisor's own stop still counts (a session that ended before going live)
+        ticks['n'] = 0
+        def stops(op):
+            ticks['n'] += 1
+            if ticks['n'] == 2:
+                run_state.write(op/'public-session.json', dict(phase='stopped', pid=96523, started=time.time(),
+                                                               ended=time.time()))
+        out, _, alerts, _ = self.go(stream_day.start, ready, start, on_sleep=stops, files=stale)
+        self.assertEqual((out, [k for k, _ in alerts]), ('failed', ['stream-start-failed']))
+        self.assertIn('public session stopped, not live', alerts[0][1])
+        # no new supervisor ever writes: the stale file never counts, and the alert says so
+        out, _, alerts, _ = self.go(stream_day.start, ready, start, files=stale)
+        self.assertEqual((out, [k for k, _ in alerts]), ('failed', ['stream-start-failed']))
+        self.assertIn('stopped (stale), not live', alerts[0][1])
+        # without a pid in the output, started at or after the step is the test
+        out, _, alerts, _ = self.go(stream_day.start, ready, {'public_session.py start': (0, {'public-session.json': 'live'})},
+                                    files=stale)
+        self.assertEqual(out, 'live')
+        self.assertEqual(stream_day.supervisor_pid('supervisor 96523 /x/public-session.log'), 96523)
+        self.assertIsNone(stream_day.supervisor_pid('session already running'))
+        # stop: a 'stopped' that ended before the stop step is not this stop
+        live = dict(stream='ready', stream_owned=True, session='live', session_owned=True)
+        out, ran, alerts, _ = self.go(lambda r, now: self._stop(r, now), live, {'public_session.py stop': (0, {})},
+                                      files=stale)
+        self.assertEqual((out, ran, [k for k, _ in alerts]), ('failed', ['public_session.py stop'], ['stream-stop-failed']))
 
     def _stop(self, run, now):
         # the stream file the stop reads after the session stop

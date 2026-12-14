@@ -10,6 +10,7 @@ import argparse
 import datetime
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -80,12 +81,31 @@ def run_step(op, args, timeout):
     return p.returncode, (p.stdout + p.stderr).strip()[-400:]
 
 
-def wait_for(op, key, want, seconds, step=3):
+def wait_for(op, key, want, seconds, step=3, fresh=None):
+    """The file's phase once it is in want, else its phase after seconds. With fresh(state) (cp30b), a phase counts
+    only from a state fresh accepts; any other reads '<phase> (stale)' and the wait goes on."""
+    def phase():
+        s = read(op/key, {}) or {}
+        p = s.get('phase')
+        return p if fresh is None or p is None or fresh(s) else f'{p} (stale)'
     for _ in range(int(seconds / step)):
-        if (read(op/key, {}) or {}).get('phase') in want:
-            return (read(op/key, {}) or {}).get('phase')
+        if phase() in want:
+            return phase()
         time.sleep(step)
-    return (read(op/key, {}) or {}).get('phase')
+    return phase()
+
+
+def supervisor_pid(out):
+    """The pid in public_session start's 'supervisor PID LOG' line, or None."""
+    m = re.search(r'supervisor (\d+) ', out or '')
+    return int(m.group(1)) if m else None
+
+
+def new_session(pid, since):
+    """(cp30b, note-mt309-z60) a public-session.json the session start just made: its supervisor's pid, or started at
+    or after the step. Dec 14 10:02:32: public_session start returned before its supervisor wrote 'starting', the wait
+    read Dec 13's 'stopped', and stream-start-failed said 'run B by hand' 28 s before the stream went live."""
+    return lambda s: (pid is not None and s.get('pid') == pid) or (s.get('started') or 0) >= since
 
 
 def start(run, now=None):
@@ -138,12 +158,14 @@ def _start(op, run, day):
             log_step(op, day, 'start', step='public_stream start', rc=rc, out=out[-200:])
             if rc != 0 or (read(op/'public-stream.json', {}) or {}).get('phase') != 'ready':
                 raise RuntimeError(f'public_stream start: rc {rc}: {out[-200:]}')
+        since = time.time()
         rc, out = run_step(op, [sys.executable, HERE/'public_session.py', 'start', run, '--run-mode', 'full',
                                 '--public', '--execute'], timeout=120)
         log_step(op, day, 'start', step='public_session start', rc=rc, out=out[-200:])
         if rc != 0:
             raise RuntimeError(f'public_session start: rc {rc}: {out[-200:]}')
-        phase = wait_for(op, 'public-session.json', ('live', 'needs-review', 'stopped'), 120)
+        phase = wait_for(op, 'public-session.json', ('live', 'needs-review', 'stopped'), 120,
+                         fresh=new_session(supervisor_pid(out), since))
         if phase != 'live':
             raise RuntimeError(f'public session {phase}, not live')
     except Exception as e:
@@ -165,9 +187,12 @@ def _stop(op, run, day, start_pid):
         log_step(op, day, 'stop', step='already stopped', result='left as it is'); return 'already stopped'
     try:
         if p['session'] in ('live', 'starting'):
+            since = time.time()
             rc, out = run_step(op, [sys.executable, HERE/'public_session.py', 'stop', run, '--keep-world'], timeout=300)
             log_step(op, day, 'stop', step='public_session stop', rc=rc, out=out[-200:])
-            if wait_for(op, 'public-session.json', ('stopped',), 90) != 'stopped':
+            # (cp30b) only a stop that ended at or after this step counts
+            if wait_for(op, 'public-session.json', ('stopped',), 90,
+                        fresh=lambda s: (s.get('ended') or 0) >= since) != 'stopped':
                 raise RuntimeError(f'public_session stop: rc {rc}: {out[-200:]}')
         if (read(op/'public-stream.json', {}) or {}).get('phase') in ('starting', 'ready'):
             rc, out = run_step(op, [APP_PYTHON, HERE/'public_stream.py', 'stop', run], timeout=900)
