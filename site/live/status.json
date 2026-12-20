@@ -1,12 +1,8 @@
 {
   "schema": 1,
-  "updated": "2026-12-17T14:06:39-08:00",
+  "updated": "2026-12-20T09:22:00-08:00",
   "live": true,
   "message": "Three teams of two AI agents race to the edge of the solar system in one Factorio: Space Age world, live, in four-hour shifts from 10:00 to 14:00 Pacific. The page goes live by itself when a shift starts; until then the player shows the last shift.",
-  "next": {
-    "title": "Day 9 of the team race (all three teams wait until a model's weekly usage limit resets)",
-    "when": "2026-12-22T10:00:00-08:00"
-  },
   "last_run": null,
   "stream": {
     "youtube_video_id": "hF3JwdWh8Qg"
