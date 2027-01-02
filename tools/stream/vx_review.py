@@ -545,9 +545,8 @@ def clarity(run, svc, day, t0, t1, updates_path):
         import updates as upd
         data = upd.load(updates_path)
         now = datetime.datetime.fromtimestamp(t1, PACIFIC).replace(tzinfo=None)
-        # open: planned or in progress; due: its next review passed, or none (batch235's fields; a row without them is due)
+        # open: planned or in progress
         open_ = [u for u in data["updates"] if u.get("status") in ("planned", "in progress")]
-        due = [u for u in open_ if not upd.when(u.get("next_review")) or upd.when(u["next_review"]) <= now]
 
         def changed(u):
             ts = [upd.when(v) for v in (u.get("dates") or {}).values()] + [upd.when(u.get("note_at"))]
@@ -559,7 +558,7 @@ def clarity(run, svc, day, t0, t1, updates_path):
                 return "?"
             h = (now - x).total_seconds() / 3600
             return f"{h / 24:.1f} d" if h >= 24 else f"{h:.1f} h"
-        up = {"open": len(open_), "due_for_review": len(due), "no_owner": sum(1 for u in open_ if not u.get("owner")),
+        up = {"open": len(open_), "no_owner": sum(1 for u in open_ if not u.get("owner")),
               "no_priority": sum(1 for u in open_ if not u.get("priority")),
               "oldest_open": [f"{u['id']} ({u['status']}, changed {ago(changed(u))} ago)"
                               for u in sorted(open_, key=lambda u: changed(u) or datetime.datetime.min)[:EXAMPLES]]}
@@ -688,9 +687,9 @@ def findings(r):
     if d["chart_empty_layers"]:
         f.append({"area": "data clarity", "minutes": 1.0, "what": "chart surfaces without cells", "examples": d["chart_empty_layers"]})
     up = d.get("updates_page") or {}
-    if up.get("due_for_review"):
-        f.append({"area": "data clarity", "minutes": 0.5, "what": f"Updates page: {up['due_for_review']} of {up['open']} open rows due for review, "
-                  f"{up['no_owner']} with no owner, {up['no_priority']} with no priority", "examples": up.get("oldest_open") or []})
+    if up.get("no_owner") or up.get("no_priority"):
+        f.append({"area": "data clarity", "minutes": 0.5, "what": f"Updates page: of {up['open']} open rows, {up['no_owner']} with no owner, "
+                  f"{up['no_priority']} with no priority", "examples": up.get("oldest_open") or []})
     f.sort(key=lambda x: -x["minutes"])
     return f
 

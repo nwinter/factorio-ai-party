@@ -1050,7 +1050,7 @@ html { scroll-padding-top: 76px; }
 .upd-msgs { margin-top: 4px; font-size: .9rem; }
 .upd-flag { color: var(--muted); font-style: italic; }
 /* (d26 batch235 UR, viewer Aurora site:5022) an open row's priority, owner and next review; the backlog line */
-.upd-review { color: var(--muted); }
+.upd-owner { color: var(--muted); }
 .upd-backlog { margin: .25rem 0 0; }
 /* (d28 batch322 UL, viewer Aurora site:5411) a row's follow-ups, whatever its status */
 .upd-follow-head { margin: 4px 0 0; color: var(--heading); }

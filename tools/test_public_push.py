@@ -15,7 +15,7 @@ public remote: python3 tools/test_public_push.py
 - DIR/status.json: the last success (public main, the main it came from, commits pushed), when it last checked, the
   newest failure or delay with a fixed reason and no paths;
 - the loop (--start-loop): one per DIR; after a skip it runs again in POG_PUBLIC_RETRY s, after a push it waits
-  POG_PUBLIC_EVERY; its lines and tools/freshness.py's after each run also go to the newest started run's
+  POG_PUBLIC_EVERY; its lines also go to the newest started run's
   public-push.log; --check-loop, --stop-loop;
 - only the two newest run folders are kept;
 - under POG_TEST=1 (tools/testsafe.py) without POG_PUBLIC_REMOTE, POG_PUBLIC_SOURCE, POG_PUBLIC_WORKTREE and
@@ -181,9 +181,7 @@ def main():
         # the loop: one per DIR, 0.3 s after a skip, 30 s after a push; lines in the run's log too
         rundir = tmp / "runs" / "shift99"
         rundir.mkdir(parents=True)
-        (tmp / "dist.last-deploy").write_text(f"{int(time.time())}\n")
-        lenv = dict(env, POG_PUBLIC_FIRST="0.2", POG_PUBLIC_RETRY="0.3", POG_PUBLIC_EVERY="30",
-                    POG_SITE_STAMP=str(tmp / "dist.last-deploy"))
+        lenv = dict(env, POG_PUBLIC_FIRST="0.2", POG_PUBLIC_RETRY="0.3", POG_PUBLIC_EVERY="30")
         (state / "lock").mkdir()
         sleeper = subprocess.Popen(["sleep", "30"])
         (state / "lock" / "pid").write_text(str(sleeper.pid))
@@ -207,11 +205,6 @@ def main():
                 time.sleep(0.1)
             assert f"..{c9[:8]} (1 commits)" in (rundir / "public-push.log").read_text(), (state / "public-push.log").read_text()
             assert git(remote, "rev-parse", "main") == c9
-            while time.time() < deadline and "freshness: ok" not in (rundir / "public-push.log").read_text():
-                time.sleep(0.1)
-            # after each run: tools/freshness.py, in the loop's log and the run's (the site stamp is fresh, the public
-            # status had a sync from the runs above)
-            assert "freshness: ok (site last production deploy" in (rundir / "public-push.log").read_text()
             n = (state / "public-push.log").read_text().count("public-push:")
             time.sleep(1.5)   # after a push it waits POG_PUBLIC_EVERY
             assert (state / "public-push.log").read_text().count("public-push:") == n, (state / "public-push.log").read_text()

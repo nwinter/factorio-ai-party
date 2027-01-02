@@ -9,8 +9,7 @@ the site (SITE_STAMP: POG_SITE_STAMP, else site/dist.last-deploy, which tools/si
 epoch seconds; site/dist.deployed until there is one) or the last successful public repo sync (PUBLIC_STATUS:
 tools/public-push.sh's status.json, ok.t) is older than --max-age (7200) or missing; else one "freshness: ok" line
 with both times. Exit 1 when anything is stale. --log also
-appends the lines to FILE. tools/public-push.sh's loop runs it after each run (every 10 to 60 minutes), so the lines
-are in its log and the newest run's public-push.log, where the operator's watcher reads them.
+appends the lines to FILE. Run by hand: until Jan 1 2027 tools/public-push.sh's loop ran it after each run.
 """
 import argparse
 import datetime

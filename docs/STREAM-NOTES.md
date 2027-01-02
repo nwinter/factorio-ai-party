@@ -2181,7 +2181,7 @@ cp2:
   audio queue's wait, clips cut short or skipped, word-for-word repeats, a "New space platform" cue for a platform the
   run did not make.
 - Data clarity: push failures, gaps, a frozen tick, the pushed chart's version standing over 15 min, pushes with no
-  terrain frames, chart surfaces without cells, base-map frames, the Updates page's open rows due for review.
+  terrain frames, chart surfaces without cells, base-map frames, the Updates page's open rows.
 - Cost: the stream service's slow game reads and errors, the caster's spend.
 - Shift80 (06:11-10:15) and shift81 (10:19-10:58): the findings are in the operator's report-d20-batch237.md.
 
