@@ -70,9 +70,6 @@ case "${1:-}" in
     while sleep "$wait"; do
       bash "$self"   # read again each time: a merged change to this file is the next run's
       rc=$?
-      # the site and the public repo older than 2 h: a "freshness: STALE" line here and in the newest run's log
-      cur=$(cat "$dir/current-run" 2>/dev/null || true)
-      python3 "$(dirname "$self")/freshness.py" ${cur:+--log "$cur/public-push.log"}
       if [ $rc = 0 ]; then wait=$every; else wait=$retry; fi
     done
     exit 0 ;;

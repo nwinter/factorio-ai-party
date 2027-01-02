@@ -138,7 +138,7 @@ def fixture(d):
     up.write_text(json.dumps({"updates": [
         {"id": "a", "title": "A", "status": "planned", "dates": {"planned": "2026-10-25 10:00"}},
         {"id": "b", "title": "B", "status": "in progress", "work": "batch1", "dates": {"in progress": "2026-10-26 09:00"},
-         "next_review": "2026-10-27 09:00", "owner": "operator triage", "priority": "normal"},
+         "owner": "operator triage", "priority": "normal"},
         {"id": "c", "title": "C", "status": "live", "work": "batch2", "dates": {"live": "2026-10-26 09:30"}}], "notices": []}))
     return run, logs, up
 
@@ -180,8 +180,8 @@ def main():
         assert dc["push"]["chart_stale"] == ["10:01:00-10:20:00: chart v7 for 19 min"] and dc["push"]["terrain_empty_pushes"] == 1, dc["push"]
         assert dc["chart_empty_layers"] == ["10:05:00 chart: 2 of 24 surfaces without cells"], dc
         assert dc["base_map_frames"] == {"saved": 1, "skipped": 1, "errors": 1}, dc
-        assert {k: dc["updates_page"][k] for k in ("open", "due_for_review", "no_owner", "no_priority")} == \
-            {"open": 2, "due_for_review": 1, "no_owner": 1, "no_priority": 1}, dc["updates_page"]
+        assert {k: dc["updates_page"][k] for k in ("open", "no_owner", "no_priority")} == \
+            {"open": 2, "no_owner": 1, "no_priority": 1}, dc["updates_page"]
         c = r["cost"]
         assert c["slow_game_reads"] == 2 and c["slow_game_read_s"] == 1.2 and c["service_errors"] == 1, c
         assert c["caster_usd_per_hour_median"] == 2.0 and c["game_reads_by_this_review"] == 0, c

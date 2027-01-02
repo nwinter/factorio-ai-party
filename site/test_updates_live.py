@@ -227,9 +227,8 @@ def browser_checks(data):
         nxt["updates"][0]["note"] = "Now the newest note."
         nxt["notices"].append({"t": "2026-10-24 11:44", "kind": "deploy", "text": "Runtime deployed (def).", "affected": "harness runtime"})
         nxt["notices_checked"] = "2026-10-24 11:50"
-        nxt["backlog_reviewed"] = "2026-10-24 11:52"  # (batch235) the backlog line comes in with the recheck
         nfull = updates.updates_json(nxt, ASKS, {}, esc, built=updates.when("2026-10-24 11:55"))
-        assert nfull["stamp"] != full["stamp"]
+        assert nfull["stamp"] != full["stamp"] and nfull["backlog"] != full["backlog"]
         (root / "next.json").write_text(json.dumps(nfull))
         (root / "next-stamp.json").write_text(json.dumps(updates.stamp_json(nfull)))
         js = root / "t.js"
@@ -260,7 +259,7 @@ def browser_checks(data):
     assert abs(a["top"] - bf["top"]) <= 2 and a["y"] > bf["y"], (bf, a)  # the row stays put: the window moved down with the rows added
     assert a["url"] == "?area=site", a
     assert a["checked"] == "Status notices checked through Sat 24 Oct 11:50." and "Runtime deployed (def)." in a["notices"], a
-    assert a["backlog"].startswith("Backlog last reviewed Sat 24 Oct 11:52; "), a
+    assert a["backlog"] == nfull["backlog"], a  # (batch235) the backlog line comes in with the recheck
     assert a["note"].startswith("Rechecked ") and a["note"].endswith(": 2 new, 1 changed (marked)."), a
 
 

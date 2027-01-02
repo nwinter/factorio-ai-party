@@ -12,16 +12,11 @@ Aurora site:4349, site:4350): add a change, move it to its next status, add a st
   tools/operator_updates.py recover [--affected WHAT] [--kind K] [--at ...]
   tools/operator_updates.py checked [--at ...]
   tools/operator_updates.py list [--all]
-  tools/operator_updates.py due [--now "YYYY-MM-DD HH:MM"]
-  tools/operator_updates.py reviewed ID [--next +4h|+2d|"YYYY-MM-DD HH:MM"] [--note N] [--at ...]
-  add and set also take --priority urgent|normal|later, --owner ROLE ("engineer batch233", "operator") and
-  --next-review +4h|DATE.
-  tools/operator_updates.py follow ID --what T --next N --owner batch322|operator|nick --review +2d|DATE [--source S]
-  tools/operator_updates.py follow-set ID/N [--what T] [--next N] [--owner O] [--review +2d|DATE] [--done|--dropped] [--note N]
-  tools/operator_updates.py reviewed ID/N [--next +2d|DATE] [--note N]
+  add and set also take --priority urgent|normal|later and --owner ROLE ("engineer batch233", "operator").
+  tools/operator_updates.py follow ID --what T --next N --owner batch322|operator|nick [--source S]
+  tools/operator_updates.py follow-set ID/N [--what T] [--next N] [--owner O] [--done|--dropped] [--note N]
   tools/operator_updates.py defer ID|ID/N --reason T
   tools/operator_updates.py follow-candidates [--runs DIR]
-  tools/operator_updates.py due [--now ...] [--ready-days 2]
 
 --at is Pacific time (the default: now). add records the status's date, and "asked" when --asked is given; set
 records the new status's date and keeps the earlier ones. A note is kept with when it was written and under which
@@ -47,27 +42,20 @@ asked, the planned date recorded, the reply shown under the row; a status that w
 with no work, is refused before anything is sent. add --ref '#NNNN' with no --by of its own takes the asker from the
 board (the item's requested_by, else its owner; an operator read of the world, --world, default POG_WORLD or n).
 
-(d26 batch235 UR, viewer Aurora site:5022: "Could accepted work get regular backlog reviews after recovery and long
-jobs? Keep its original ID, priority, owner and next review so older requests need no repeat viewer nudge.") A row
-has a priority, an owner (a role, never a person's name: updates.owner_ok) and a next_review. set --owner keeps the
-owner it replaces in owner_history (until when); set --status planned on a row planned before keeps its first planned
-date and records replanned; the id, the asked date and who asked never change. due lists the open rows (planned, in
-progress) whose next review has passed at --now (default now) or that have none, oldest asked first, each with its id,
-who asked, priority, owner, status and how long since it last changed; reviewed stamps a review (the row's reviewed
-and the file's backlog_reviewed) and sets the next one: --next +4h / +2d / +30m from the review's time, or a date;
-without it, by priority: urgent 4 h, normal 24 h, later 72 h.
+(d26 batch235 UR, viewer Aurora site:5022) A row has a priority and an owner (a role, never a person's name:
+updates.owner_ok). set --owner keeps the owner it replaces in owner_history (until when); set --status planned on a row
+planned before keeps its first planned date and records replanned; the id, the asked date and who asked never change.
 
 (d28 batch322 UL, viewer Aurora site:5411: "Could unfinished promises remain actionable even when their parent batch
-is Live? ... Give remaining work a linked owner, next action and review point. ... Within priority, revisit older ready
-work and record why it is deferred.") A row of any status, Live included, holds follow-ups (ID/1, ID/2, ...): what is
-left, its owner (a batch such as batch322, which the page links to the row that batch works on; operator; nick, written
-as the stream's owner), the next action and a review time. follow adds one; follow-set changes it or closes it (--done,
---dropped, with a --note); reviewed ID/N stamps a review and sets the next (--next, default +24h). due lists, after the
-open rows, every open follow-up past its review whatever its row's status, and then the ready work (planned rows and
-open follow-ups) waiting longer than --ready-days (default 2), by priority (a follow-up has its row's), oldest first,
-each with its newest deferred reason or "no reason"; defer records one (--reason). follow-candidates lists what Live
-rows promise in their own text (the note and the operator's replies to the row's messages) and the Live rows still
-carrying a next review, for the operator to confirm before any becomes a follow-up.
+is Live? ... Give remaining work a linked owner, next action and review point.") A row of any status, Live included,
+holds follow-ups (ID/1, ID/2, ...): what is left, its owner (a batch such as batch322, which the page links to the row
+that batch works on; operator; nick, written as the stream's owner) and the next action. follow adds one; follow-set
+changes it or closes it (--done, --dropped, with a --note). defer records why a planned row or an open follow-up waits
+(--reason). follow-candidates lists what Live rows promise in their own text (the note and the operator's replies to
+the row's messages), for the operator to confirm before any becomes a follow-up.
+
+The backlog reviews of batch235 and batch322 (due, reviewed, --next-review, --review) ended Jan 1 2027; rows from
+before keep the fields.
 """
 import argparse, contextlib, datetime, fcntl, glob, json, os, re, sys
 from pathlib import Path
@@ -135,18 +123,6 @@ def set_note(u, note, t, status):
     return True
 
 
-NEXT = {"urgent": 4 * 60, "normal": 24 * 60, "later": 72 * 60}  # (batch235) minutes to the next review, by priority
-
-
-def review_at(text, base):
-    """--next / --next-review: '+4h', '+2d', '+30m' after base (a 'YYYY-MM-DD HH:MM'), or a date as written."""
-    m = re.fullmatch(r"\+(\d+)([mhd])", (text or "").strip())
-    if m:
-        mins = int(m.group(1)) * {"m": 1, "h": 60, "d": 1440}[m.group(2)]
-        return (updates.when(base) + datetime.timedelta(minutes=mins)).strftime(updates.FMT)
-    if updates.when(text) is None:
-        raise SystemExit(f"next review {text!r}: write +4h, +2d, +30m or YYYY-MM-DD HH:MM (Pacific)")
-    return text
 
 
 def owner_of(text):
@@ -157,7 +133,7 @@ def owner_of(text):
 
 
 def plan_fields(u, args, t):
-    """--priority, --owner and --next-review onto row u at time t; an owner handed on is kept in owner_history.
+    """--priority and --owner onto row u at time t; an owner handed on is kept in owner_history.
     Returns what changed, as words."""
     said = []
     if args.priority and args.priority != u.get("priority"):
@@ -170,9 +146,6 @@ def plan_fields(u, args, t):
                 u.setdefault("owner_history", []).append({"owner": u["owner"], "until": t})
             u["owner"] = o
             said.append(f"owner {o}")
-    if args.next_review:
-        u["next_review"] = review_at(args.next_review, t)
-        said.append(f"next review {u['next_review']}")
     return said
 
 
@@ -290,8 +263,8 @@ SCOPE = re.compile(r"(?i)(Taken (as|into|in)|Into batch|(Now )?(also )?in progre
 
 def candidates(data, runs_dir):
     """(batch322) what Live rows promise in their text, one block a row: the note's and the operator's replies' sentences
-    that read as a promise (each sentence once, under the first row naming its message), and the row's next review when
-    it carries one. For the operator to confirm; nothing is written."""
+    that read as a promise (each sentence once, under the first row naming its message). For the operator to confirm;
+    nothing is written."""
     replies = {}
     for f in sorted(glob.glob(str(Path(runs_dir) / "*" / "operator-replies.jsonl"))):
         for line in Path(f).read_text(errors="replace").splitlines():
@@ -316,8 +289,6 @@ def candidates(data, runs_dir):
                 if PROMISE.search(sent) and not SCOPE.match(sent) and sent not in seen:
                     seen.add(sent)
                     found.append(f"  {where}: {sent}")
-        if u.get("next_review"):
-            found.append(f"  next review {u['next_review']} (owner {u.get('owner') or 'not set'}): a Live row's review, which due skips")
         if found:
             out.append(f"{u['id']} (live, {u.get('work') or 'no work'}; open follow-ups {len(updates.open_follow(u))})")
             out += found
@@ -343,7 +314,6 @@ def main(argv=None):
     a.add_argument("--world", help="the world a board --ref is read from (default POG_WORLD or n)")
     a.add_argument("--priority", choices=updates.PRIORITIES)
     a.add_argument("--owner", help="a role: \"engineer batch233\", \"operator\"")
-    a.add_argument("--next-review", help="+4h, +2d, +30m or YYYY-MM-DD HH:MM")
     s = sub.add_parser("set")
     s.add_argument("id")
     s.add_argument("--status", choices=updates.STATUSES)
@@ -353,7 +323,6 @@ def main(argv=None):
     s.add_argument("--at")
     s.add_argument("--priority", choices=updates.PRIORITIES)
     s.add_argument("--owner", help="a role: \"engineer batch233\", \"operator\"")
-    s.add_argument("--next-review", help="+4h, +2d, +30m or YYYY-MM-DD HH:MM")
     n = sub.add_parser("notice")
     n.add_argument("--kind", required=True, choices=updates.NOTICE_KINDS)
     n.add_argument("--text", required=True)
@@ -370,20 +339,11 @@ def main(argv=None):
     c.add_argument("--at")
     ls = sub.add_parser("list")
     ls.add_argument("--all", action="store_true")
-    du = sub.add_parser("due")
-    du.add_argument("--now", help="YYYY-MM-DD HH:MM (Pacific; default now)")
-    rv = sub.add_parser("reviewed")
-    rv.add_argument("id")
-    rv.add_argument("--next", help="+4h, +2d, +30m or YYYY-MM-DD HH:MM (default by priority: urgent 4 h, normal 24 h, later 72 h)")
-    rv.add_argument("--note")
-    rv.add_argument("--at")
-    du.add_argument("--ready-days", type=float, default=2, help="ready work waiting longer than this many days (default 2)")
     fo = sub.add_parser("follow")
     fo.add_argument("id")
     fo.add_argument("--what", required=True)
     fo.add_argument("--next", required=True, help="the next action")
     fo.add_argument("--owner", required=True, help="batch322, operator or nick (the stream's owner)")
-    fo.add_argument("--review", required=True, help="+4h, +2d or YYYY-MM-DD HH:MM")
     fo.add_argument("--source", help="where it was promised: \"reply site:5293\", \"note\"")
     fo.add_argument("--at")
     fs = sub.add_parser("follow-set")
@@ -391,7 +351,6 @@ def main(argv=None):
     fs.add_argument("--what")
     fs.add_argument("--next")
     fs.add_argument("--owner")
-    fs.add_argument("--review")
     end = fs.add_mutually_exclusive_group()
     end.add_argument("--done", action="store_true")
     end.add_argument("--dropped", action="store_true")
@@ -404,7 +363,7 @@ def main(argv=None):
     fc = sub.add_parser("follow-candidates")
     fc.add_argument("--runs", default=str(REPO / "runs"))
     args = ap.parse_args(argv)
-    if args.cmd in ("list", "due", "follow-candidates"):
+    if args.cmd in ("list", "follow-candidates"):
         return run(args)
     with locked(args.file):  # one writer at a time: read, change and write under the lock
         return run(args)
@@ -446,8 +405,8 @@ def run(args, board=None):
         print(f"added {args.id}: {args.status}")
     elif args.cmd == "set":
         u = find(data, args.id)
-        if not (args.status or args.note or args.work or args.reply or args.priority or args.owner or args.next_review):
-            raise SystemExit("set: give --status, --note, --work, --reply, --priority, --owner or --next-review")
+        if not (args.status or args.note or args.work or args.reply or args.priority or args.owner):
+            raise SystemExit("set: give --status, --note, --work, --reply, --priority or --owner")
         t = stamp(args.at)
         status = args.status or u["status"]
         needs_work(args.id, status, args.work or u.get("work"))
@@ -507,34 +466,21 @@ def run(args, board=None):
         data["notices_checked"] = stamp(args.at)
         write(args.file, data)
         print(f"notices checked through {data['notices_checked']}")
-    elif args.cmd == "due":
-        now = updates.when(stamp(args.now))
-        print("\n".join(due_lines(data, now) + follow_lines(data, now) + ready_lines(data, now, args.ready_days)))
-    elif args.cmd == "reviewed" and "/" in args.id:
-        u, f = find_follow(data, args.id)
-        if f.get("state", "open") != "open":
-            raise SystemExit(f"{args.id} is {f['state']}: a review is of an open follow-up")
-        t = stamp(args.at)
-        f["reviewed"], f["review"] = t, review_at(args.next or "+24h", t)
-        if args.note:
-            f["note"] = args.note
-        write(args.file, data)
-        print(f"{args.id}: reviewed {t}; next review {f['review']}" + ("; note set" if args.note else ""))
     elif args.cmd == "follow":
         u = find(data, args.id)
         t = stamp(args.at)
         fl = u.setdefault("followups", [])
         f = {"n": max([x["n"] for x in fl] or [0]) + 1, "what": args.what.strip(), "owner": follow_owner(args.owner),
-             "next": args.next.strip(), "review": review_at(args.review, t), "state": "open", "opened": t}
+             "next": args.next.strip(), "state": "open", "opened": t}
         if args.source:
             f["source"] = args.source
         fl.append(f)
         write(args.file, data)
-        print(f"{u['id']}/{f['n']}: open ({u['status']} row); owner {f['owner']}; review {f['review']}")
+        print(f"{u['id']}/{f['n']}: open ({u['status']} row); owner {f['owner']}")
     elif args.cmd == "follow-set":
         u, f = find_follow(data, args.ref)
-        if not (args.what or args.next or args.owner or args.review or args.done or args.dropped or args.note):
-            raise SystemExit("follow-set: give --what, --next, --owner, --review, --done, --dropped or --note")
+        if not (args.what or args.next or args.owner or args.done or args.dropped or args.note):
+            raise SystemExit("follow-set: give --what, --next, --owner, --done, --dropped or --note")
         t = stamp(args.at)
         said = []
         for k in ("what", "next"):
@@ -544,9 +490,6 @@ def run(args, board=None):
         if args.owner:
             f["owner"] = follow_owner(args.owner)
             said.append(f"owner {f['owner']}")
-        if args.review:
-            f["review"] = review_at(args.review, t)
-            said.append(f"review {f['review']}")
         if args.note:
             f["note"] = args.note
             said.append("note set")
@@ -572,80 +515,12 @@ def run(args, board=None):
         print(f"{args.ref}: deferred {t}: {args.reason.strip()}")
     elif args.cmd == "follow-candidates":
         print("\n".join(candidates(data, args.runs) or ["no Live row promises anything in its text"]))
-    elif args.cmd == "reviewed":
-        u = find(data, args.id)
-        if not updates.is_open(u):
-            raise SystemExit(f"{args.id} is {u['status']}: a review is of a planned or in progress row")
-        t = stamp(args.at)
-        nxt = review_at(args.next, t) if args.next else review_at(f"+{NEXT[u.get('priority') or 'normal']}m", t)
-        u["reviewed"], u["next_review"] = t, nxt
-        if args.note:
-            set_note(u, args.note, t, u["status"])
-        data["backlog_reviewed"] = t
-        write(args.file, data)
-        print(f"{args.id}: reviewed {t}; next review {nxt}" + ("; note set" if args.note else ""))
     else:
         for u in data["updates"]:
             if args.all or u.get("status") != "verified":
                 refs = ", ".join(f"{r.get('name')} {r.get('ref') or ''}".strip() for r in u.get("requested_by") or [])
                 flag = "  (no work)" if u.get("status") != "planned" and not u.get("work") else ""
                 print(f"{u['status']:<12} {u['id']:<28} {u['title']}" + (f"  [{refs}]" if refs else "") + flag)
-
-
-def due_lines(data, now):
-    """(batch235) the open rows due for review at now (next_review passed, or none), oldest asked first: a count line,
-    then one line a row."""
-    rows = [u for u in data["updates"] if updates.is_open(u)]
-    due = [u for u in rows if updates.is_due(u, now)]
-
-    def asked(u):
-        return updates.when((u.get("dates") or {}).get("asked")) or updates.acknowledged(u) or datetime.datetime.max
-    due.sort(key=lambda u: (asked(u), u["id"]))
-    out = [f"due: {len(due)} of {len(rows)} open rows at {now.strftime(updates.FMT)} (next review passed or none), oldest asked first"]
-    for u in due:
-        refs = ", ".join(f"{r.get('name')} {r.get('ref') or ''}".strip() for r in u.get("requested_by") or []) or "no asker"
-        a = asked(u)
-        nr = u.get("next_review")
-        out.append(f"  {u['id']}  [{refs}]  priority {u.get('priority') or 'not set'}  owner {u.get('owner') or 'not set'}  {u['status']}"
-                   f"  changed {updates.ago(updates.last_change(u), now)} ago"
-                   f"  review {'due since ' + nr if nr else 'never set'}"
-                   + (f"  asked {a.strftime(updates.FMT)}" if a != datetime.datetime.max else ""))
-    return out
-
-
-def follow_lines(data, now):
-    """(batch322) the open follow-ups past their review at now, whatever their row's status, oldest review first."""
-    links = updates.batch_rows(data["updates"])
-    fl = [(u, f) for u in data["updates"] for f in updates.open_follow(u)]
-    due = sorted(((u, f) for u, f in fl if updates.follow_due(f, now)), key=lambda x: (updates.when(x[1]["review"]), x[0]["id"], x[1]["n"]))
-    out = [f"follow-ups: {len(due)} of {len(fl)} open past their review (rows of any status, Live included), oldest review first"]
-    for u, f in due:
-        to = updates.owner_link(f["owner"], links)
-        out.append(f"  {u['id']}/{f['n']}  ({u['status']} row)  owner {f['owner']}" + (f" (row {to})" if to and to != u["id"] else "")
-                   + f"  next: {f['next']}  review due since {f['review']}  open {updates.ago(updates.when(f['opened']), now)}"
-                   + f"  what: {f['what']}")
-    return out
-
-
-def ready_lines(data, now, days):
-    """(batch322) ready work waiting longer than days: planned rows (since planned, or planned again) and open follow-ups
-    (since opened), by priority (urgent, normal, later, not set; a follow-up has its row's), oldest first, each with its
-    newest deferred reason or "no reason"."""
-    order = {p: i for i, p in enumerate(updates.PRIORITIES)}
-    items = []
-    for u in data["updates"]:
-        if u["status"] == "planned":
-            items.append((u.get("priority"), updates.stage(u), u["id"], u))
-        for f in updates.open_follow(u):
-            items.append((u.get("priority"), updates.when(f["opened"]), f"{u['id']}/{f['n']}", f))
-    limit = datetime.timedelta(days=days)
-    old = sorted((x for x in items if x[1] and now - x[1] > limit), key=lambda x: (order.get(x[0], len(order)), x[1], x[2]))
-    out = [f"ready longer than {days:g} d: {len(old)} of {len(items)} (planned rows and open follow-ups), by priority, oldest first"]
-    for prio, since, label, x in old:
-        d = updates.deferred_reason(x)
-        out.append(f"  {label}  priority {prio or 'not set'}  waiting {updates.ago(since, now)}  "
-                   + (f"deferred {d['at']}: {d['reason']}" if d else "no reason"))
-    return out
 
 
 if __name__ == "__main__":

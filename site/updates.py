@@ -29,10 +29,9 @@ WHAT = {"planned": "accepted, not started", "in progress": "an engineer is on it
 PRIO_CHIP = {"urgent": "fx-chip--orange", "normal": "fx-chip--blue", "later": "fx-chip--grey"}
 AREAS = ("harness", "stream", "site")
 NOTICE_KINDS = ("deploy", "restart", "rest", "outage", "shift")
-# (d26 batch235 UR, viewer Aurora site:5022: "Could accepted work get regular backlog reviews after recovery and long
-# jobs? Keep its original ID, priority, owner and next review so older requests need no repeat viewer nudge.") a row's
-# priority, owner (a role: "engineer batch233", "operator"), next_review and reviewed (when it was last reviewed); a
-# re-plan keeps the first planned date and adds replanned; an owner handed on stays in owner_history.
+# (d26 batch235 UR, viewer Aurora site:5022) a row's priority and owner (a role: "engineer batch233", "operator"); a
+# re-plan keeps the first planned date and adds replanned; an owner handed on stays in owner_history. The backlog reviews
+# ended Jan 1 2027: next_review, reviewed and backlog_reviewed stay in the file from before, and nothing reads them.
 PRIORITIES = ("urgent", "normal", "later")
 DATE_KEYS = ("asked",) + STATUSES + ("replanned",)
 FMT = "%Y-%m-%d %H:%M"
@@ -41,7 +40,7 @@ OWNER_LEN = 80
 OWNER_BLOCKED = re.compile(r"(?i)\bnick\b|\bwinter\b|account-b|codex-b|claude-b|dropbox|cygnal|peon-ping|account-d|@")
 # (d28 batch322 UL, viewer Aurora site:5411: "Could unfinished promises remain actionable even when their parent batch is
 # Live? ... Give remaining work a linked owner, next action and review point.") a row of any status holds followups:
-# {n, what, owner, next, review, state, opened, closed?, source?, note?, reviewed?, deferred?}; n numbers them within the
+# {n, what, owner, next, state, opened, closed?, source?, note?, deferred?}; n numbers them within the
 # row (ID/n). The owner is a role: a batch ("batch322", linked to the row that batch works on), "operator", or the
 # stream's owner. deferred (on a planned row or an open follow-up) is a list of {at, reason}, the newest the reason now.
 FOLLOW_STATES = ("open", "done", "dropped")
@@ -83,9 +82,6 @@ def load(path):
             raise ValueError(f"operator update {uid}: area {u['area']!r} not in {AREAS}")
         if (u.get("note_at") is not None and when(u["note_at"]) is None) or u.get("note_status", "planned") not in STATUSES:
             raise ValueError(f"operator update {uid}: note_at {u.get('note_at')!r} (YYYY-MM-DD HH:MM) or note_status {u.get('note_status')!r} (one of {STATUSES})")
-        for k in ("next_review", "reviewed"):
-            if u.get(k) is not None and when(u[k]) is None:
-                raise ValueError(f"operator update {uid}: {k} {u[k]!r} (YYYY-MM-DD HH:MM)")
         if u.get("priority") is not None and u["priority"] not in PRIORITIES:
             raise ValueError(f"operator update {uid}: priority {u['priority']!r} not in {PRIORITIES}")
         if u.get("owner") is not None and not owner_ok(u["owner"]):
@@ -112,10 +108,7 @@ def load(path):
     checked = data.get("notices_checked")
     if checked is not None and when(checked) is None:
         raise ValueError(f"notices_checked {checked!r}: YYYY-MM-DD HH:MM")
-    reviewed = data.get("backlog_reviewed")
-    if reviewed is not None and when(reviewed) is None:
-        raise ValueError(f"backlog_reviewed {reviewed!r}: YYYY-MM-DD HH:MM")
-    return {"updates": rows, "notices": notices, "notices_checked": checked, "backlog_reviewed": reviewed}
+    return {"updates": rows, "notices": notices, "notices_checked": checked}
 
 
 def _deferred_ok(d):
@@ -141,13 +134,12 @@ def _check_follow(uid, u):
         bad = [k for k in ("what", "next") if not (isinstance(f.get(k), str) and f[k].strip())]
         if not owner_ok(f.get("owner")):
             bad.append("owner (a role)")
-        bad += [k for k in ("review", "opened") if when(f.get(k)) is None]
+        if when(f.get("opened")) is None:
+            bad.append("opened")
         if f.get("state", "open") not in FOLLOW_STATES:
             bad.append(f"state (one of {FOLLOW_STATES})")
         elif f.get("state", "open") != "open" and when(f.get("closed")) is None:
             bad.append("closed (when it was done or dropped)")
-        if f.get("reviewed") is not None and when(f["reviewed"]) is None:
-            bad.append("reviewed")
         if not _deferred_ok(f.get("deferred")):
             bad.append("deferred")
         if bad:
@@ -157,11 +149,6 @@ def _check_follow(uid, u):
 def open_follow(u):
     """(batch322) the row's open follow-ups."""
     return [f for f in u.get("followups") or [] if f.get("state", "open") == "open"]
-
-
-def follow_due(f, now):
-    """An open follow-up whose review time has passed at now."""
-    return f.get("state", "open") == "open" and when(f.get("review")) <= now
 
 
 def batch_rows(rows):
@@ -191,30 +178,8 @@ def owner_ok(o):
 
 
 def is_open(u):
-    """Accepted and not live yet: planned or in progress (the rows a backlog review looks at)."""
+    """Accepted and not live yet: planned or in progress."""
     return u.get("status") in ACCEPTED
-
-
-def last_change(u):
-    """When the row last changed: its newest status date, note, or owner handed on (a review alone is no change)."""
-    times = [when(v) for v in (u.get("dates") or {}).values()] + [when(u.get("note_at"))] + [when(h.get("until")) for h in u.get("owner_history") or []]
-    times = [t for t in times if t]
-    return max(times) if times else None
-
-
-def is_due(u, now):
-    """An open row whose next review has passed at now, or that has none."""
-    nr = when(u.get("next_review"))
-    return is_open(u) and (nr is None or nr <= now)
-
-
-def ago(then, now):
-    """'3 d 4 h', '5 h 20 min', '12 min' from then to now ('?' with no time)."""
-    if not then:
-        return "?"
-    mins = max(0, int((now - then).total_seconds() // 60))
-    d, h, m = mins // 1440, mins % 1440 // 60, mins % 60
-    return f"{d} d {h} h" if d else f"{h} h {m:02d} min" if h else f"{m} min"
 
 
 def problems(data):
@@ -359,27 +324,21 @@ def _search(u, asks):
     return " ".join(" ".join(str(b).split()) for b in bits if b).lower()
 
 
-def _review(u, esc, now):
-    """(batch235) an open row's priority, owner (and those before), next review (due at now, the build's time) and when it
-    was last reviewed; nothing for a row past in progress."""
+def _owner(u, esc):
+    """(batch235) an open row's priority and owner (and those before); nothing for a row past in progress."""
     if not is_open(u):
         return ""
-    pr, owner, nr, rv = u.get("priority"), u.get("owner"), when(u.get("next_review")), when(u.get("reviewed"))
+    pr, owner = u.get("priority"), u.get("owner")
     before = [h["owner"] for h in u.get("owner_history") or []]
     bits = [f'<span class="fx-chip {PRIO_CHIP[pr]} upd-priority">{esc(pr)}</span>' if pr else '<span class="muted">no priority set</span>',
             ("Owner " + esc(owner) + (f' <span class="muted">(before: {esc(", ".join(before))})</span>' if before else ""))
-            if owner else '<span class="muted">no owner set</span>',
-            ("Next review " + esc(_day(nr)) + (' <span class="upd-flag upd-due">due</span>' if now and nr <= now else ""))
-            if nr else '<span class="muted">no review set</span>']
-    if rv:
-        bits.append(f'<span class="muted">last reviewed {esc(_day(rv))}</span>')
-    return '<p class="small upd-review">' + " · ".join(bits) + "</p>"
+            if owner else '<span class="muted">no owner set</span>']
+    return '<p class="small upd-owner">' + " · ".join(bits) + "</p>"
 
 
-def _follow(u, esc, now, links):
+def _follow(u, esc, links):
     """(batch322) the row's follow-ups under it, whatever its status: each open one with its owner (a batch links to the
-    row it works on), next action and review time (due at now, the build's time), where it came from; the closed ones
-    folded."""
+    row it works on) and next action, where it came from; the closed ones folded."""
     fl = u.get("followups") or []
     if not fl:
         return ""
@@ -389,12 +348,10 @@ def _follow(u, esc, now, links):
         return (f'<a href="#u-{esc(to)}">{esc(f["owner"])}</a>' if to and to != u["id"] else esc(f["owner"]))
 
     def item(f):
-        rv = when(f["review"])
         state = f.get("state", "open")
         bits = [f'<span class="upd-fwhat">{esc(f["what"])}</span>', "Owner " + owner(f)]
         if state == "open":
             bits.append("Next: " + esc(f["next"]))
-            bits.append("Review " + esc(_day(rv)) + (' <span class="upd-flag upd-due">due</span>' if now and rv <= now else ""))
             d = deferred_reason(f)
             if d:
                 bits.append(f'<span class="muted">deferred {esc(_day(when(d["at"])))}: {esc(d["reason"])}</span>')
@@ -416,7 +373,7 @@ def _follow(u, esc, now, links):
     return out
 
 
-def _row(u, asks, replies, esc, now=None, links=None):
+def _row(u, asks, replies, esc, links=None):
     st = u["status"]
     who = []
     for r in u.get("requested_by") or []:
@@ -480,10 +437,10 @@ def _row(u, asks, replies, esc, now=None, links=None):
     return (f'<li class="upd" id="u-{anchor}"{attrs}><div class="upd-head"><span class="fx-chip {CHIP[st]} upd-status">{esc(st)}</span>'
             f'{area} <a class="upd-title" href="#u-{anchor}">{esc(u["title"])}</a></div>'
             + (f'<p class="small upd-meta">{meta}</p>' if meta else "")
-            + _review(u, esc, now)
+            + _owner(u, esc)
             + (f'<p class="small muted upd-dates">{timeline}</p>' if timeline else "")
             + note
-            + _follow(u, esc, now, links or {})
+            + _follow(u, esc, links or {})
             + msgs + "</li>")
 
 
@@ -499,13 +456,13 @@ CADENCE = ("This page is rebuilt every hour and whenever the operator refreshes 
            "new updates every 3 minutes and when you come back to it, and adds them in place.")
 
 
-def rows_html(data, asks, replies, esc, built=None):
+def rows_html(data, asks, replies, esc):
     """{id: (status, the row's li)}: the rows as the page and updates.json give them, each with a sig (a hash of its
-    li) that the page compares to see a row changed. built: the build's time, which a next review is due against."""
+    li) that the page compares to see a row changed."""
     out = {}
     links = batch_rows(data["updates"])
     for u in data["updates"]:
-        li = _row(u, asks, replies, esc, built, links)
+        li = _row(u, asks, replies, esc, links)
         sig = hashlib.sha1(li.encode()).hexdigest()[:12]
         out[u["id"]] = (u["status"], li.replace('<li class="upd" ', f'<li class="upd" data-sig="{sig}" ', 1), sig)
     return out
@@ -525,19 +482,12 @@ def _updated(data, built):
         (f"; this page built {_day(built)}" if built else "") + "."
 
 
-def _backlog(data, built):
-    """(batch235) when the backlog was last reviewed (operator_updates.py reviewed) and how many rows are open; with the
-    build's time, how many are due."""
-    rows = [u for u in data["updates"] if is_open(u)]
-    rv = when(data.get("backlog_reviewed"))
-    due = sum(1 for u in rows if is_due(u, built)) if built else None
-    fl = [f for u in data["updates"] for f in open_follow(u)]
-    fdue = sum(1 for f in fl if follow_due(f, built)) if built else None
-    return ((f"Backlog last reviewed {_day(rv)}" if rv else "The backlog has no review yet") +
-            f"; {len(rows)} row{'' if len(rows) == 1 else 's'} open (planned or in progress)" +
-            (f", {due} due for review at this build" if due is not None else "") +
-            (f"; {len(fl)} open follow-up{'' if len(fl) == 1 else 's'} on rows of any status" +
-             (f", {fdue} past {'its' if len(fl) == 1 else 'their'} review" if fdue is not None else "") if fl else "") + ".")
+def _backlog(data):
+    """(batch235) how many rows are open, and the open follow-ups on rows of any status."""
+    n = sum(1 for u in data["updates"] if is_open(u))
+    fl = sum(len(open_follow(u)) for u in data["updates"])
+    return (f"{n} row{'' if n == 1 else 's'} open (planned or in progress)" +
+            (f"; {fl} open follow-up{'' if fl == 1 else 's'} on rows of any status" if fl else "") + ".")
 
 
 def _checked(data):
@@ -650,7 +600,7 @@ def build_page(data, asks, replies, esc, built=None, public=None, github=None):
     from the build; the publish cadence; the page polls stamp.json and fetches updates.json when it changed (updates_json(),
     stamp_json()) while open."""
     rows = data["updates"]
-    lis = rows_html(data, asks, replies, esc, built)
+    lis = rows_html(data, asks, replies, esc)
     legend = "".join(f'<li><span class="fx-chip {CHIP[s]} upd-status">{esc(s)}</span> {esc(WHAT[s])}</li>' for s in STATUSES)
 
     def group(s):
@@ -674,7 +624,7 @@ def build_page(data, asks, replies, esc, built=None, public=None, github=None):
 stands. Accepted work comes first (planned, then in progress once an engineer has it), then what is live and not
 verified yet, then what is verified; each group lists the newest first, by the date it reached its status. Times are
 Pacific.</p>
-<p class="small upd-backlog" id="upd-backlog">{esc(_backlog(data, built))}</p>
+<p class="small upd-backlog" id="upd-backlog">{esc(_backlog(data))}</p>
 <p class="muted small upd-updated" id="upd-updated">{esc(_updated(data, built))}</p>
 <p class="muted small upd-cadence">{esc(CADENCE)} <span id="upd-live-note" aria-live="polite"></span></p>
 <p class="upd-counts" id="upd-counts">{_counts(rows, esc)}</p>
@@ -699,9 +649,9 @@ Pacific.</p>
 
 def data_stamp(data, asks, replies, esc, built=None):
     """A hash of what the page shows apart from its build time: the page polls /updates/stamp.json (a few dozen bytes)
-    and fetches updates.json only when this changed (a review falling due at a build changes it too)."""
-    lis = rows_html(data, asks, replies, esc, built)
-    text = json.dumps([sorted((k, v[2]) for k, v in lis.items()), _notices(data, esc), _checked(data), str(newest(data)), _backlog(data, built)])
+    and fetches updates.json only when this changed."""
+    lis = rows_html(data, asks, replies, esc)
+    text = json.dumps([sorted((k, v[2]) for k, v in lis.items()), _notices(data, esc), _checked(data), str(newest(data)), _backlog(data)])
     return hashlib.sha1(text.encode()).hexdigest()[:16]
 
 
@@ -709,9 +659,9 @@ def updates_json(data, asks, replies, esc, built=None):
     """/updates/updates.json, published with the page: what the page's script needs to add new rows in place (each row's
     status, sig and li), the counts, the two time lines and the notices; and its stamp (stamp_json(): what the page
     polls)."""
-    lis = rows_html(data, asks, replies, esc, built)
+    lis = rows_html(data, asks, replies, esc)
     return {"stamp": data_stamp(data, asks, replies, esc, built), "built": built.strftime(FMT) if built else "",
-            "updated": _updated(data, built), "checked": _checked(data), "backlog": _backlog(data, built),
+            "updated": _updated(data, built), "checked": _checked(data), "backlog": _backlog(data),
             "counts": _counts(data["updates"], esc), "notices": _notices(data, esc),
             "rows": [{"id": uid, "status": st, "sig": sig, "html": li} for uid, (st, li, sig) in lis.items()]}
 
